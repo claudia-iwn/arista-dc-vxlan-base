@@ -1,0 +1,7 @@
+# containerlab generated lab directory (configs, state)
+clab-arista-dc-vxlan-base/
+clab-*/
+
+# editor / OS noise
+.idea/
+.DS_Store
