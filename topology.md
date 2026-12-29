@@ -1,19 +1,10 @@
-# Topology diagram — `arista-dc-vxlan-base`
+# Topology diagram, `arista-dc-vxlan-base`
 
 16 nodes, 28 links. Every link is a `veth` pair at MTU **9214**.
 
-No `mgmt-ipv4` is set: there is no `mgmt:` block, so containerlab's
-default management network applies (`172.20.20.0/24`, `eth0`) and
-Docker assigns each node a management address dynamically — use
-`clab inspect` after deploy to see them. The topology file contains
-commented-out `mgmt-ipv4` lines as a pinned-address example only.
-Node labels show the published host SSH port instead. Edge labels give
-the interface pair, e.g. `eth1 – eth3` means `spine1:eth1` ↔
-`leaf1:eth3`.
+No `mgmt-ipv4` is set: there is no `mgmt:` block, so containerlab's default management network applies (`172.20.20.0/24`, `eth0`) and Docker assigns each node a management address dynamically, use `clab inspect` after deploy to see them. The topology file contains commented-out `mgmt-ipv4` lines as a pinned-address example only. Node labels show the published host SSH port instead. Edge labels give the interface pair, e.g. `eth1 – eth3` means `spine1:eth1` ↔ `leaf1:eth3`.
 
-Hosts are stock `alpine:latest` with no fabric IP yet — the topology
-brings up `eth1` (single-homed) or the LACP `bond0` (dual-homed) and
-sets up SSH login as `admin`/`admin` (see README).
+Hosts are stock `alpine:latest` with no fabric IP yet, the topology brings up `eth1` (single-homed) or the LACP `bond0` (dual-homed) and sets up SSH login as `admin`/`admin` (see README).
 
 ```mermaid
 flowchart TB
@@ -22,7 +13,7 @@ flowchart TB
         spine2["spine2<br/>SSH :23122"]
     end
 
-    subgraph leaves["Leaves — MLAG pairs: leaf1 + leaf2, leaf3 + leaf4"]
+    subgraph leaves["Leaves, MLAG pairs: leaf1 + leaf2, leaf3 + leaf4"]
         leaf1["leaf1<br/>SSH :23131"]
         leaf2["leaf2<br/>SSH :23132"]
         leaf3["leaf3<br/>SSH :23133"]
@@ -88,9 +79,7 @@ flowchart TB
 
 ## Reading the diagram
 
-- **Leaf ports:** `eth1` = single-homed host, `eth3`/`eth4` = spine
-  uplinks, `eth5` = dual-homed host, `eth6`/`eth7` = MLAG peer link.
+- **Leaf ports:** `eth1` = single-homed host, `eth3`/`eth4` = spine uplinks, `eth5` = dual-homed host, `eth6`/`eth7` = MLAG peer link.
 - **Spine ports:** `eth1`–`eth4` = leaves, `eth5`/`eth6` = borders.
 - **Border ports:** `eth1`/`eth2` = externals, `eth3`/`eth4` = spines.
-- Management IPs are dynamic (no `mgmt-ipv4` pins) — see
-  `clab inspect` after deploy.
+- Management IPs are dynamic (no `mgmt-ipv4` pins), see `clab inspect` after deploy.

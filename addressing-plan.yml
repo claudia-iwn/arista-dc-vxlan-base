@@ -1,0 +1,195 @@
+# Addressing plan for arista-dc-vxlan-base.
+#
+# Source of truth for underlay.py (and the design docs). Edit this file
+# to renumber the lab; the script generates config from it. See
+# addressing-and-numbering-plan.md for the rationale behind each range.
+#
+# Rules used throughout:
+#   * The last octet of a Loopback0 address encodes the device role:
+#     .1-.2 spines, .11-.14 leaves, .21-.22 borders, .33-.38 hosts,
+#     .61-.62 externals. Loopback1 repeats the same last octet in
+#     10.0.1.0/24 (spine/leaf/border only).
+#   * ASNs are 65000 + the Loopback0 last octet (private range).
+#   * P2P link addresses (OSPF /31 variant only) use 10.1/10.2/10.3
+#     by link class. Within each pair, the first-named device takes
+#     the even host bit and the second-named device the odd one.
+#   * Switch interface names use EOS names (Ethernet1 == topology eth1).
+#     Host interfaces keep Linux names (eth1, eth2, bond0, lo).
+#   * Management IPs are NOT in this plan: containerlab/Docker assign
+#     them dynamically on the clab network. underlay.py discovers them
+#     with `clab inspect` at run time.
+
+lab_name: arista-dc-vxlan-base
+
+# Loopback0 /32. Router ID and stable identity for every node.
+loopback0:
+  spine1: 10.0.0.1
+  spine2: 10.0.0.2
+  leaf1: 10.0.0.11
+  leaf2: 10.0.0.12
+  leaf3: 10.0.0.13
+  leaf4: 10.0.0.14
+  border1: 10.0.0.21
+  border2: 10.0.0.22
+  host1: 10.0.0.33
+  host2: 10.0.0.34
+  host3: 10.0.0.35
+  host4: 10.0.0.36
+  mlag-host: 10.0.0.37
+  mlag-host2: 10.0.0.38
+  external1: 10.0.0.61
+  external2: 10.0.0.62
+
+# Loopback1 /32. VXLAN source (VTEP) address in the overlay design.
+# Same last octet as Loopback0. Only leaf Loopback1 is used as a VTEP
+# source; spine/border Loopback1 is reserved for orientation/future
+# use. External routers and hosts have no Loopback1.
+loopback1:
+  spine1: 10.0.1.1
+  spine2: 10.0.1.2
+  leaf1: 10.0.1.11
+  leaf2: 10.0.1.12
+  leaf3: 10.0.1.13
+  leaf4: 10.0.1.14
+  border1: 10.0.1.21
+  border2: 10.0.1.22
+
+# Private ASNs, one per switch, = 65000 + Loopback0 last octet.
+# Hosts have no ASN (they are endpoints, not routers).
+asns:
+  spine1: 65001
+  spine2: 65002
+  leaf1: 65011
+  leaf2: 65012
+  leaf3: 65013
+  leaf4: 65014
+  border1: 65021
+  border2: 65022
+  external1: 65061
+  external2: 65062
+
+underlay:
+  ospf:
+    process: 1
+    area: 0.0.0.0          # single area zero
+    prefix_length: 31      # point-to-point links only
+    maximum_paths: 2       # ECMP across both spines
+  ebgp:
+    peer_group: UNDERLAY   # interface EBGP over IPv6 link-locals
+    # Interfaces carry no IPv4 address; sessions use IPv6 LLA with
+    # IPv4 next hops via RFC 8950 (next-hop address-family ipv6).
+
+# Switch-to-switch links that carry the underlay protocol.
+# ospf_ip is the address for that endpoint in the OSPF /31 variant;
+# the eBGP variant leaves these interfaces unnumbered (IPv6 only).
+links:
+  # Spine <-> leaf: 10.1.<leaf#>.{0,1} = spine1, {2,3} = spine2.
+  - name: spine1-leaf1
+    endpoints:
+      - { node: spine1, interface: Ethernet1, ospf_ip: 10.1.1.0 }
+      - { node: leaf1, interface: Ethernet3, ospf_ip: 10.1.1.1 }
+  - name: spine1-leaf2
+    endpoints:
+      - { node: spine1, interface: Ethernet2, ospf_ip: 10.1.2.0 }
+      - { node: leaf2, interface: Ethernet3, ospf_ip: 10.1.2.1 }
+  - name: spine2-leaf1
+    endpoints:
+      - { node: spine2, interface: Ethernet1, ospf_ip: 10.1.1.2 }
+      - { node: leaf1, interface: Ethernet4, ospf_ip: 10.1.1.3 }
+  - name: spine2-leaf2
+    endpoints:
+      - { node: spine2, interface: Ethernet2, ospf_ip: 10.1.2.2 }
+      - { node: leaf2, interface: Ethernet4, ospf_ip: 10.1.2.3 }
+  - name: spine1-leaf3
+    endpoints:
+      - { node: spine1, interface: Ethernet3, ospf_ip: 10.1.3.0 }
+      - { node: leaf3, interface: Ethernet3, ospf_ip: 10.1.3.1 }
+  - name: spine1-leaf4
+    endpoints:
+      - { node: spine1, interface: Ethernet4, ospf_ip: 10.1.4.0 }
+      - { node: leaf4, interface: Ethernet3, ospf_ip: 10.1.4.1 }
+  - name: spine2-leaf3
+    endpoints:
+      - { node: spine2, interface: Ethernet3, ospf_ip: 10.1.3.2 }
+      - { node: leaf3, interface: Ethernet4, ospf_ip: 10.1.3.3 }
+  - name: spine2-leaf4
+    endpoints:
+      - { node: spine2, interface: Ethernet4, ospf_ip: 10.1.4.2 }
+      - { node: leaf4, interface: Ethernet4, ospf_ip: 10.1.4.3 }
+
+  # Spine <-> border: 10.2.<border#>.{0,1} = spine1, {2,3} = spine2.
+  - name: spine1-border1
+    endpoints:
+      - { node: spine1, interface: Ethernet5, ospf_ip: 10.2.1.0 }
+      - { node: border1, interface: Ethernet3, ospf_ip: 10.2.1.1 }
+  - name: spine1-border2
+    endpoints:
+      - { node: spine1, interface: Ethernet6, ospf_ip: 10.2.2.0 }
+      - { node: border2, interface: Ethernet3, ospf_ip: 10.2.2.1 }
+  - name: spine2-border1
+    endpoints:
+      - { node: spine2, interface: Ethernet5, ospf_ip: 10.2.1.2 }
+      - { node: border1, interface: Ethernet4, ospf_ip: 10.2.1.3 }
+  - name: spine2-border2
+    endpoints:
+      - { node: spine2, interface: Ethernet6, ospf_ip: 10.2.2.2 }
+      - { node: border2, interface: Ethernet4, ospf_ip: 10.2.2.3 }
+
+  # Border <-> external: 10.3.<external#>.{0,1} = border1, {2,3} = border2.
+  - name: border1-external1
+    endpoints:
+      - { node: border1, interface: Ethernet1, ospf_ip: 10.3.1.0 }
+      - { node: external1, interface: Ethernet1, ospf_ip: 10.3.1.1 }
+  - name: border1-external2
+    endpoints:
+      - { node: border1, interface: Ethernet2, ospf_ip: 10.3.2.0 }
+      - { node: external2, interface: Ethernet1, ospf_ip: 10.3.2.1 }
+  - name: border2-external1
+    endpoints:
+      - { node: border2, interface: Ethernet1, ospf_ip: 10.3.1.2 }
+      - { node: external1, interface: Ethernet2, ospf_ip: 10.3.1.3 }
+  - name: border2-external2
+    endpoints:
+      - { node: border2, interface: Ethernet2, ospf_ip: 10.3.2.2 }
+      - { node: external2, interface: Ethernet2, ospf_ip: 10.3.2.3 }
+
+# MLAG peer links: Layer 2 only. No IP address, no underlay protocol
+# in either variant. Documented here so the plan is complete.
+peer_links:
+  - { name: leaf1-leaf2 peer link, a: leaf1/Ethernet6, b: leaf2/Ethernet6 }
+  - { name: leaf1-leaf2 peer link, a: leaf1/Ethernet7, b: leaf2/Ethernet7 }
+  - { name: leaf3-leaf4 peer link, a: leaf3/Ethernet6, b: leaf4/Ethernet6 }
+  - { name: leaf3-leaf4 peer link, a: leaf3/Ethernet7, b: leaf4/Ethernet7 }
+
+# Leaf <-> host links: unaddressed in the underlay. Hosts do not use
+# a Loopback0 yet. The .33-.38 addresses are reserved for possible
+# future VXLAN host-to-host use. Fabric interfaces (eth1 / bond0)
+# are addressed in the overlay phase.
+host_links:
+  - { name: leaf1-host1, leaf: leaf1, leaf_interface: Ethernet1, host: host1, host_interface: eth1 }
+  - { name: leaf2-host2, leaf: leaf2, leaf_interface: Ethernet1, host: host2, host_interface: eth1 }
+  - { name: leaf3-host3, leaf: leaf3, leaf_interface: Ethernet1, host: host3, host_interface: eth1 }
+  - { name: leaf4-host4, leaf: leaf4, leaf_interface: Ethernet1, host: host4, host_interface: eth1 }
+  - { name: leaf1-mlag-host, leaf: leaf1, leaf_interface: Ethernet5, host: mlag-host, host_interface: eth1 }
+  - { name: leaf2-mlag-host, leaf: leaf2, leaf_interface: Ethernet5, host: mlag-host, host_interface: eth2 }
+  - { name: leaf3-mlag-host2, leaf: leaf3, leaf_interface: Ethernet5, host: mlag-host2, host_interface: eth1 }
+  - { name: leaf4-mlag-host2, leaf: leaf4, leaf_interface: Ethernet5, host: mlag-host2, host_interface: eth2 }
+
+# Overlay numbering (used by the overlay design, not by underlay.py):
+# VNI = tenant_id * 10000 + VLAN id (tenant portion 5 digits, VLAN
+# portion 4 digits). Subnet third octet = VLAN id.
+tenants:
+  - id: 1
+    name: tenant-a
+    l3vni: 30001   # inter-VLAN routing within tenant-a only
+    vlans:
+      - { id: 101, subnet: 192.168.101.0/24, gateway: 192.168.101.1, vni: 10101 }
+      - { id: 102, subnet: 192.168.102.0/24, gateway: 192.168.102.1, vni: 10102 }
+      - { id: 103, subnet: 192.168.103.0/24, gateway: 192.168.103.1, vni: 10103 }
+  - id: 2
+    name: tenant-b
+    l3vni: 30002   # inter-VLAN routing within tenant-b only
+    vlans:
+      - { id: 201, subnet: 192.168.201.0/24, gateway: 192.168.201.1, vni: 20201 }
+      - { id: 202, subnet: 192.168.202.0/24, gateway: 192.168.202.1, vni: 20202 }
+      - { id: 203, subnet: 192.168.203.0/24, gateway: 192.168.203.1, vni: 20203 }

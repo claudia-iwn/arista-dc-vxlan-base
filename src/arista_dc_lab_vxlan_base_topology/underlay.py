@@ -1,0 +1,377 @@
+"""Guided underlay build for arista-dc-vxlan-base.
+
+Walks the user device by device, narrating what will be configured
+(hostname, loopbacks, each neighbour interface and the routing
+protocol), shows the generated EOS config, asks for confirmation,
+applies it over SSH with Netmiko, writes memory, and verifies the
+result before moving on.
+
+Two underlay variants, selected with --mode:
+
+  ospf   OSPF area 0.0.0.0 on /31 point-to-point links, router-id =
+         Loopback0.
+  ebgp   Unnumbered eBGP: no IPv4 on link interfaces, sessions run
+         over IPv6 link-locals (RFC 5549 / 8950) via a peer group,
+         Loopback0/Loopback1 advertised as /32 networks.
+
+Management IPs are discovered at run time with
+`clab inspect --name <lab> --format json`, so the script works with
+dynamically assigned addresses. Hosts are not configured. Their
+Loopback0 addresses (.33-.38) are reserved in the plan for possible
+future VXLAN host-to-host use. Pass --configure-hosts to set them
+on the Linux `lo` interface anyway.
+
+Usage (from the repo root, after `uv sync`):
+
+    uv run underlay --mode ospf --dry-run    # narrate only, no changes
+    uv run underlay --mode ospf              # guided, confirm per device
+    uv run underlay --mode ebgp --yes        # apply everything, no prompts
+
+Validation is a separate, planned step (see underlay-options.md):
+OSPF adjacency via `show ip ospf neighbor`; eBGP adjacency via
+`show bgp summary`, with reachability proven by pinging peer
+Loopback0/1 addresses (there are no link IPs to ping in eBGP mode).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import subprocess
+from pathlib import Path
+from typing import Any
+
+SWITCH_USERNAME = "admin"
+SWITCH_PASSWORD = "admin"
+HOST_USERNAME = "admin"
+HOST_PASSWORD = "admin"
+
+
+# ---------------------------------------------------------------- plan
+
+def find_plan(explicit: str | None) -> Path:
+    if explicit:
+        return Path(explicit)
+    here = Path(__file__).resolve()
+    candidates = [Path.cwd() / "addressing-plan.yml", here.parents[2] / "addressing-plan.yml"]
+    for candidate in candidates:
+        if candidate.exists():
+            return candidate
+    raise SystemExit(
+        "addressing-plan.yml not found (looked in cwd and repo root). "
+        "Pass --plan <path>."
+    )
+
+
+def load_plan(path: Path) -> dict[str, Any]:
+    try:
+        import yaml
+    except ImportError:
+        raise SystemExit("PyYAML is required: run `uv sync` (or pip install pyyaml).")
+    with path.open() as fh:
+        plan = yaml.safe_load(fh)
+    for key in ("loopback0", "asns", "links", "underlay"):
+        if key not in plan:
+            raise SystemExit(f"addressing plan {path} is missing required key: {key}")
+    return plan
+
+
+def switch_nodes(plan: dict[str, Any]) -> list[str]:
+    return list(plan["asns"].keys())
+
+
+def host_nodes(plan: dict[str, Any]) -> list[str]:
+    return [n for n in plan["loopback0"] if n not in plan["asns"]]
+
+
+def neighbours_by_node(plan: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
+    neighbours: dict[str, list[dict[str, Any]]] = {}
+    for link in plan["links"]:
+        ends = link["endpoints"]
+        if len(ends) != 2:
+            raise SystemExit(f"link {link.get('name')!r} does not have exactly 2 endpoints")
+        a, b = ends
+        neighbours.setdefault(a["node"], []).append({**a, "peer": b["node"], "peer_ospf_ip": b.get("ospf_ip")})
+        neighbours.setdefault(b["node"], []).append({**b, "peer": a["node"], "peer_ospf_ip": a.get("ospf_ip")})
+    return neighbours
+
+
+# ------------------------------------------------------------ discovery
+
+def discover_mgmt_ips(lab: str) -> dict[str, str]:
+    """Return {node: mgmt IPv4} via `clab inspect`, falling back to --all."""
+    def run(args: list[str]) -> list[dict[str, Any]] | None:
+        try:
+            proc = subprocess.run(args, capture_output=True, text=True, check=False)
+        except FileNotFoundError:
+            raise SystemExit("`clab` not found on PATH. Install containerlab first.")
+        if proc.returncode != 0 or not proc.stdout.strip():
+            return None
+        try:
+            return json.loads(proc.stdout)
+        except json.JSONDecodeError:
+            return None
+
+    entries = run(["clab", "inspect", "--name", lab, "--format", "json"])
+    if entries is None:
+        entries = run(["clab", "inspect", "--all", "--format", "json"])
+        if entries is None:
+            raise SystemExit(f"clab inspect failed for lab {lab!r} (is the lab deployed?)")
+    prefix = f"clab-{lab}-"
+    entries = [e for e in entries if str(e.get("name", "")).startswith(prefix)]
+    result: dict[str, str] = {}
+    for entry in entries:
+        container = entry.get("name", "")
+        address = entry.get("ipv4_address", "")
+        if not container.startswith(prefix) or not address:
+            continue
+        result[container[len(prefix):]] = address.split("/")[0]
+    if not result:
+        raise SystemExit(f"No nodes found for lab {lab!r} via clab inspect.")
+    return result
+
+
+# -------------------------------------------------------- config builders
+
+def build_switch_config(
+    plan: dict[str, Any], node: str, mode: str
+) -> tuple[list[str], list[str]]:
+    """Return (config lines, human-readable narration) for one switch."""
+    neighbours = neighbours_by_node(plan).get(node, [])
+    l0 = plan["loopback0"][node]
+    l1 = plan.get("loopback1", {}).get(node)
+    asn = plan["asns"][node]
+    lines: list[str] = [f"hostname {node}", "ip routing"]
+    narration = [f"hostname {node}; ip routing enabled"]
+    lines.append("interface Loopback0")
+    lines.append(f"   ip address {l0}/32")
+    narration.append(f"Loopback0 {l0}/32 (router ID)")
+    if l1:
+        lines.append("interface Loopback1")
+        lines.append(f"   ip address {l1}/32")
+        narration.append(f"Loopback1 {l1}/32 (VTEP source, overlay use)")
+
+    if mode == "ospf":
+        cfg = plan["underlay"]["ospf"]
+        process, area, plen = cfg["process"], cfg["area"], cfg["prefix_length"]
+        for nb in neighbours:
+            lines.append(f"interface {nb['interface']}")
+            lines.append("   no switchport")
+            lines.append(f"   ip address {nb['ospf_ip']}/{plen}")
+            lines.append(f"   ip ospf {process} area {area}")
+            narration.append(
+                f"{nb['interface']} -> {nb['peer']}: {nb['ospf_ip']}/{plen}, "
+                f"OSPF process {process} area {area}"
+            )
+        lines.append(f"router ospf {process}")
+        lines.append(f"   router-id {l0}")
+        lines.append("   passive-interface default")
+        for nb in neighbours:
+            lines.append(f"   no passive-interface {nb['interface']}")
+        lines.append(f"   maximum-paths {cfg.get('maximum_paths', 1)}")
+        narration.append(
+            f"OSPF process {process}, router-id {l0}, area {area} on all "
+            f"{len(neighbours)} link interfaces (loopbacks passive), "
+            f"maximum-paths {cfg.get('maximum_paths', 1)}"
+        )
+    elif mode == "ebgp":
+        pg = plan["underlay"]["ebgp"]["peer_group"]
+        lines.append("ipv6 unicast-routing")
+        narration.append("ipv6 unicast-routing enabled (BGP runs over IPv6 link-locals)")
+        for nb in neighbours:
+            lines.append(f"interface {nb['interface']}")
+            lines.append("   no switchport")
+            lines.append("   ipv6 enable")
+            narration.append(
+                f"{nb['interface']} -> {nb['peer']}: no IPv4 address, "
+                f"ipv6 enable, eBGP unnumbered (peer-group {pg}, remote-as {plan['asns'][nb['peer']]})"
+            )
+        lines.append(f"router bgp {asn}")
+        lines.append(f"   router-id {l0}")
+        lines.append("   no bgp default ipv4-unicast")
+        lines.append(f"   neighbor {pg} peer group")
+        lines.append(f"   neighbor {pg} send-community standard extended large")
+        for nb in neighbours:
+            lines.append(
+                f"   neighbor interface {nb['interface']} peer-group {pg} "
+                f"remote-as {plan['asns'][nb['peer']]}"
+            )
+        lines.append("   address-family ipv4")
+        lines.append(f"      neighbor {pg} activate")
+        lines.append(f"      neighbor {pg} next-hop address-family ipv6 originate")
+        lines.append("   address-family ipv6")
+        lines.append(f"      neighbor {pg} activate")
+        lines.append(f"   network {l0}/32")
+        if l1:
+            lines.append(f"   network {l1}/32")
+        narration.append(
+            f"eBGP AS {asn}, router-id {l0}; peer-group {pg} over IPv6 "
+            f"link-locals (RFC 8950 next hops); advertising {l0}/32"
+            + (f" and {l1}/32" if l1 else "")
+        )
+    else:  # pragma: no cover - argparse restricts the choice
+        raise SystemExit(f"Unknown mode: {mode}")
+    return lines, narration
+
+
+def host_lo_command(ip: str) -> str:
+    return f"ip -o addr show dev lo | grep -q '{ip}/32' || ip addr add {ip}/32 dev lo"
+
+
+# ------------------------------------------------------------------ apply
+
+def _connect(device_type: str, host: str):
+    try:
+        from netmiko import ConnectHandler
+    except ImportError:
+        raise SystemExit("Netmiko is required: run `uv sync` (or pip install netmiko).")
+    username = SWITCH_USERNAME if device_type == "arista_eos" else HOST_USERNAME
+    password = SWITCH_PASSWORD if device_type == "arista_eos" else HOST_PASSWORD
+    return ConnectHandler(
+        device_type=device_type, host=host, username=username, password=password,
+        timeout=30, global_delay_factor=1.0,
+    )
+
+
+def apply_switch(node: str, mgmt_ip: str, lines: list[str], mode: str, verify: bool = True) -> str:
+    conn = _connect("arista_eos", mgmt_ip)
+    try:
+        conn.send_config_set(lines)
+        conn.send_command("write memory")
+        if not verify:
+            return ""
+        if mode == "ospf":
+            return conn.send_command("show ip ospf neighbor")
+        return conn.send_command("show bgp summary")
+    finally:
+        conn.disconnect()
+
+
+def apply_host(node: str, mgmt_ip: str, ip: str) -> str:
+    conn = _connect("linux", mgmt_ip)
+    try:
+        conn.send_command(host_lo_command(ip))
+        return conn.send_command("ip -o addr show dev lo")
+    finally:
+        conn.disconnect()
+
+
+def prompt(question: str, default: bool = True) -> bool:
+    suffix = "[Y/n]" if default else "[y/N]"
+    try:
+        answer = input(f"{question} {suffix} ").strip().lower()
+    except EOFError:
+        return default
+    if not answer:
+        return default
+    return answer in ("y", "yes")
+
+
+# ------------------------------------------------------------------- main
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Guided underlay build for arista-dc-vxlan-base (OSPF /31 or eBGP unnumbered)."
+    )
+    parser.add_argument("--mode", required=True, choices=["ospf", "ebgp"],
+                        help="Underlay variant to build.")
+    parser.add_argument("--plan", default=None, help="Path to addressing-plan.yml.")
+    parser.add_argument("--lab", default="arista-dc-vxlan-base", help="Containerlab lab name.")
+    parser.add_argument("--dry-run", action="store_true",
+                        help="Narrate and print configs only; no discovery, no SSH.")
+    parser.add_argument("--yes", action="store_true", help="Apply to every node without prompting.")
+    parser.add_argument("--only", default=None, help="Comma-separated node names to configure.")
+    parser.add_argument("--configure-hosts", action="store_true",
+                        help="Also set reserved host Loopback0 addresses on lo. "
+                             "Off by default. Reserved for future VXLAN host-to-host use.")
+    parser.add_argument("--verify", action=argparse.BooleanOptionalAction, default=True,
+                        help="Run show commands after applying each node (default: on).")
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    plan = load_plan(find_plan(args.plan))
+    only = {n.strip() for n in args.only.split(",")} if args.only else None
+    switches = [n for n in switch_nodes(plan) if not only or n in only]
+    hosts = [n for n in host_nodes(plan) if not only or n in only] if args.configure_hosts else []
+
+    print(f"=== Underlay build: {args.mode.upper()} (plan: {args.plan or 'addressing-plan.yml'}) ===")
+    print(f"Switches: {', '.join(switches) or '(none)'}")
+    if args.configure_hosts:
+        print(f"Hosts: {', '.join(hosts) or '(none)'}")
+    else:
+        print("Hosts: not configured. Loopback0 reserved in plan (.33-.38) "
+              "for possible future VXLAN host-to-host use.")
+    if args.dry_run:
+        print("DRY RUN: no connections will be made.\n")
+
+    mgmt: dict[str, str] = {}
+    if not args.dry_run:
+        print("\n--- Discovering management IPs with clab inspect ---")
+        mgmt = discover_mgmt_ips(args.lab)
+        for node in switches + hosts:
+            if node not in mgmt:
+                raise SystemExit(f"Node {node!r} not found in clab inspect output for lab {args.lab!r}.")
+        for node in switches + hosts:
+            print(f"  {node}: {mgmt[node]}")
+
+    failures: list[str] = []
+    print("\n--- Switches ---")
+    for index, node in enumerate(switches, 1):
+        lines, narration = build_switch_config(plan, node, args.mode)
+        print(f"\n[{index}/{len(switches)}] {node} ({mgmt.get(node, 'dry-run')})")
+        for step in narration:
+            print(f"    - {step}")
+        print("    Config:")
+        for line in lines:
+            print(f"      {line}")
+        if args.dry_run:
+            print("    (dry run: skipped)")
+            continue
+        if not args.yes and not prompt(f"Apply to {node}?"):
+            print(f"    Skipped {node}.")
+            continue
+        try:
+            output = apply_switch(node, mgmt[node], lines, args.mode, verify=args.verify)
+            print(f"    Applied to {node}; write memory done.")
+            if args.verify:
+                print("    Verification output:")
+                for verify_line in output.splitlines():
+                    print(f"      {verify_line}")
+        except Exception as exc:  # keep walking the remaining devices
+            failures.append(node)
+            print(f"    ERROR applying to {node}: {exc}")
+
+    if hosts:
+        print("\n--- Hosts (Loopback0 on lo; both modes) ---")
+        for index, node in enumerate(hosts, 1):
+            ip = plan["loopback0"][node]
+            print(f"\n[{index}/{len(hosts)}] {node} ({mgmt.get(node, 'dry-run')})")
+            print(f"    - Set Loopback0 {ip}/32 on lo: {host_lo_command(ip)}")
+            if args.dry_run:
+                print("    (dry run: skipped)")
+                continue
+            if not args.yes and not prompt(f"Apply to {node}?"):
+                print(f"    Skipped {node}.")
+                continue
+            try:
+                output = apply_host(node, mgmt[node], ip)
+                print(f"    Applied to {node}:")
+                for lo_line in output.splitlines():
+                    print(f"      {lo_line}")
+            except Exception as exc:
+                failures.append(node)
+                print(f"    ERROR applying to {node}: {exc}")
+
+    print("\n=== Summary ===")
+    if failures:
+        print(f"Failures: {', '.join(failures)}")
+        return 1
+    print(f"Done ({args.mode}). Next: persist with `clab save`, then run the "
+          f"underlay validation for {args.mode} (see underlay-options.md).")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

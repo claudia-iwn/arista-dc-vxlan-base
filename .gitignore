@@ -2,6 +2,11 @@
 clab-arista-dc-vxlan-base/
 clab-*/
 
+# python / uv
+.venv/
+__pycache__/
+*.pyc
+
 # editor / OS noise
 .idea/
 .DS_Store
