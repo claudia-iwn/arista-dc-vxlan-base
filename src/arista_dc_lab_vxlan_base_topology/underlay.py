@@ -480,7 +480,9 @@ def _verify_bgp(conn: Any, node: str, lines: list[str]) -> str:
     Established, which depends on peers being configured first.
     """
     summary = conn.send_command("show bgp summary")
-    if "BGP router identifier" not in summary or "local AS number" not in summary:
+    # EOS 4.37 prints `Router identifier <ip>, local AS number <asn>`
+    # (no `BGP` prefix).
+    if "Router identifier" not in summary or "local AS number" not in summary:
         raise RuntimeError(
             f"BGP verify failed on {node}: no BGP process in `show bgp summary`."
         )

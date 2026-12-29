@@ -158,16 +158,21 @@ def parse_ospf_neighbors(text: str) -> dict[str, dict[str, str]]:
 def parse_bgp_summary(
     text: str,
 ) -> tuple[str | None, int | None, dict[str, dict[str, str]]]:
-    """Parse `show bgp summary`.
+    """Parse `show bgp summary` (EOS 4.37 format).
 
-    Returns (router-id, local AS, {neighbour IP: {as, state}}). A session
-    is `Established` when the State/PfxRcd column is a prefix count or
-    the literal `Established`; other states (`Idle`, `Connect`, ...)
-    are reported as-is. Rows are tokenised, so extra or missing middle
-    columns do not break the parse.
+    Returns (router-id, local AS, {neighbour IP: {as, state}}). The
+    header reads `Router identifier <ip>, local AS number <asn>`. A
+    neighbour row is:
+
+        [Description ...] Neighbor V AS MsgRcvd MsgSent InQ OutQ
+        Up/Down State PfxRcd PfxAcc PfxAdv
+
+    so the IP may not be the first token (the `description` lines in
+    the generated config put one there). The State column is the
+    ninth token after the IP; `Estab` means Established.
     """
     header = re.search(
-        r"BGP router identifier\s+(\d+\.\d+\.\d+\.\d+),\s*local AS number\s+(\d+)",
+        r"Router identifier\s+(\d+\.\d+\.\d+\.\d+),\s*local AS number\s+(\d+)",
         text,
     )
     router_id = header.group(1) if header else None
@@ -176,18 +181,22 @@ def parse_bgp_summary(
     ip = re.compile(r"^\d+\.\d+\.\d+\.\d+$")
     for line in text.splitlines():
         tokens = line.split()
-        if len(tokens) < 10 or not ip.match(tokens[0]) or tokens[1] not in ("4", "6"):
+        start = next((i for i, t in enumerate(tokens) if ip.match(t)), None)
+        if start is None or len(tokens) - start < 12:
             continue
-        if not tokens[2].isdigit():
+        if tokens[start + 1] not in ("4", "6") or not tokens[start + 2].isdigit():
             continue
-        neighbours[tokens[0]] = {"as": tokens[2], "state": tokens[-1]}
+        neighbours[tokens[start]] = {
+            "as": tokens[start + 2],
+            "state": tokens[start + 8],
+        }
     return router_id, local_as, neighbours
 
 
 def bgp_established(observed: dict[str, dict[str, str]], address: str) -> bool:
     """True when `address` appears in `show bgp summary` as Established."""
     row = observed.get(address)
-    return row is not None and (row["state"] == "Established" or row["state"].isdigit())
+    return row is not None and row["state"] in ("Estab", "Established", "estab", "established")
 
 
 def _iface_equal(expected: str, observed: str) -> bool:
