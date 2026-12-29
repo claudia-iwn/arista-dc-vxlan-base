@@ -65,7 +65,7 @@ MODE_SUMMARIES: dict[str, str] = {
         "has no VXLAN, EVPN, MLAG, or tenant addressing. The next build step can be "
         "static HER, HER with EVPN, or VXLAN for one tenant, multiple tenants, or no "
         "tenant separation, where a no-tenant build drops tenant boundaries and "
-        "per-tenant L3VNIs and leaves every VLAN in one flat L2 domain."
+        "per-tenant L3VNIs, putting all VLANs in one shared routing domain with one shared L3VNI and one common route target, so any VLAN can route to any other and there is no tenant isolation."
     ),
 }
 

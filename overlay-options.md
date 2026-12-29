@@ -22,6 +22,16 @@ Design only. No overlay build script yet. This document records the decisions th
 - **MLAG** on leaf pairs (1+2, 3+4) over the unnumbered peer links (Ethernet6/7). Dual-homed hosts (`mlag-host`, `mlag-host2`) bond `eth1`/`eth2` in LACP mode 802.3ad to both leaves of the pair; single-homed hosts attach to one leaf. MLAG peer keepalive uses the management network (no dedicated peer-link IP needed).
 - **Data plane:** head-end replication for BUM traffic, ARP suppression via EVPN Type-2 routes, symmetric routing. The ingress VTEP replicates BUM packets to the remote VTEPs, so no IP multicast or rendezvous point is needed in the underlay. Flood-and-learn is the alternative, but it would require underlay multicast, so do not switch to it without adding PIM/RP. The gateway is the SVI `.1`, not the VTEP Loopback1. Loopback1 stays transport-only. Keep `maximum-paths 2` underlay ECMP so VXLAN packets can traverse either spine.
 
+## Verified options for the next build step
+
+Checked against the EOS 4.37 VXLAN and EVPN documentation and Arista's VXLAN control-plane summary. The tenant portion in the VNI (`tenant × 10000 + VLAN`) is this repo's numbering choice, not an EOS requirement.
+
+- **Static HER.** Head-end replication with a CLI-configured flood list (`vxlan flood vtep`), shown by EOS as Flood List Source: CLI. MACs are learned in the data plane from flooded unknown-unicast traffic. No IP multicast and no EVPN, so no ARP suppression and no Type-2 or Type-5 routes.
+- **HER with EVPN.** Same head-end replication, but the flood list comes from EVPN Type-3 (IMET) routes (Flood List Source: EVPN) and MAC learning runs through EVPN. Type-2 MAC/IP advertisements give ARP suppression and proxy, and Type-5 routes carry prefixes for distributed gateways.
+- **One tenant.** One tenant VRF carrying every VLAN, one L3VNI for that VRF, and one shared route target, so all VLANs route to each other inside the tenant.
+- **Multiple tenants.** One VRF and one L3VNI per tenant, a unique VNI per VLAN, and separate route targets per tenant, so tenants do not route to each other by default. This is the two-tenant design in the addressing plan (`30001` and `30002`).
+- **No tenant.** Not an EOS mode, just the absence of tenant separation. Drop the tenant VRFs and per-tenant L3VNIs and put every VLAN in one shared routing domain with one shared L3VNI and one common route target. Any VLAN can then route to any other, and there is no tenant isolation. This differs from L2-only VXLAN without EVPN, which has no fabric routing at all and needs a separate gateway mechanism.
+
 ## Alternative (not recommended for this lab)
 
 - **L2-only VXLAN (no EVPN):** simpler, but gateway and routing need a separate mechanism (centralized gateway or per-leaf SVI with routed underlay). It loses ARP suppression and Type-5 route propagation, and tenant isolation becomes a VLAN-stickiness problem. EVPN is only marginally more config here and is the pattern this lab exists to learn.

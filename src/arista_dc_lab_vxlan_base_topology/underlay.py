@@ -71,7 +71,7 @@ MODE_SUMMARIES: dict[str, str] = {
         "HER for BUM without a control plane, HER with EVPN for ARP suppression and "
         "learned MACs, or VXLAN for one tenant, multiple tenants, or no tenant "
         "separation, where a no-tenant build drops tenant boundaries and per-tenant "
-        "L3VNIs and leaves every VLAN in one flat L2 domain."
+        "L3VNIs, putting all VLANs in one shared routing domain with one shared L3VNI and one common route target, so any VLAN can route to any other and there is no tenant isolation."
     ),
     "ebgp": (
         "eBGP runs on every /31 point-to-point link with a unique ASN per switch, "
@@ -81,7 +81,7 @@ MODE_SUMMARIES: dict[str, str] = {
         "From here you can add static HER for BUM without a control plane, HER with "
         "EVPN for ARP suppression and learned MACs, or VXLAN for one tenant, multiple "
         "tenants, or no tenant separation, where a no-tenant build drops tenant "
-        "boundaries and per-tenant L3VNIs and leaves every VLAN in one flat L2 domain."
+        "boundaries and per-tenant L3VNIs, putting all VLANs in one shared routing domain with one shared L3VNI and one common route target, so any VLAN can route to any other and there is no tenant isolation."
     ),
     "ebgp-unnumbered": (
         "eBGP runs over IPv6 link-locals on every link interface through the "
@@ -91,8 +91,9 @@ MODE_SUMMARIES: dict[str, str] = {
         "addressing yet. From here you can add static HER for BUM without a control "
         "plane, HER with EVPN for ARP suppression and learned MACs, or VXLAN for one "
         "tenant, multiple tenants, or no tenant separation, where a no-tenant build "
-        "drops tenant boundaries and per-tenant L3VNIs and leaves every VLAN in one "
-        "flat L2 domain."
+        "drops tenant VRFs and per-tenant L3VNIs, putting all VLANs in one shared "
+        "routing domain with one shared L3VNI and one common route target, so any "
+        "VLAN can route to any other and there is no tenant isolation."
     ),
 }
 
