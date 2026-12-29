@@ -79,13 +79,13 @@ underlay:
     prefix_length: 31      # point-to-point links only
     maximum_paths: 2       # ECMP across both spines
   ebgp:
-    peer_group: UNDERLAY   # interface EBGP over IPv6 link-locals
-    # Interfaces carry no IPv4 address; sessions use IPv6 LLA with
-    # IPv4 next hops via RFC 8950 (next-hop address-family ipv6).
-  ebgp31:
     prefix_length: 31      # point-to-point links only, same p2p_ip
                            # addresses as the OSPF variant
     maximum_paths: 2       # ECMP across both spines
+  ebgp-unnumbered:
+    peer_group: UNDERLAY   # interface EBGP over IPv6 link-locals
+    # Interfaces carry no IPv4 address; sessions use IPv6 LLA with
+    # IPv4 next hops via RFC 8950 (next-hop address-family ipv6).
 
 # Switch-to-switch links that carry the underlay protocol.
 # p2p_ip is the address for that endpoint in the OSPF /31 and

@@ -1,6 +1,6 @@
 # Addressing and Numbering Plan (`arista-dc-vxlan-base`)
 
-Machine-readable source of truth: [`addressing-plan.yml`](addressing-plan.yml). This document explains the choices; if the two disagree, the YAML wins and this document should be fixed. The underlay build script (`uv run underlay --mode ospf|ebgp`) generates all configuration from the YAML.
+Machine-readable source of truth: [`addressing-plan.yml`](addressing-plan.yml). This document explains the choices; if the two disagree, the YAML wins and this document should be fixed. The underlay build script (`uv run underlay --mode ospf|ebgp|ebgp-unnumbered`) generates all configuration from the YAML.
 
 ## Design goal: the address tells you where you are
 
@@ -50,7 +50,7 @@ One private ASN per switch (eBGP everywhere in the underlay eBGP variant; the ov
 
 ## Point-to-point link addressing (OSPF variant only)
 
-The OSPF variant numbers every switch-to-switch link with a `/31` (RFC 3021: both host bits used, no network/broadcast waste). The eBGP variant leaves these interfaces **unnumbered** (IPv6 link-locals only). See [underlay-options.md](underlay-options.md).
+The OSPF and eBGP variants number every switch-to-switch link with a `/31` (RFC 3021: both host bits used, no network/broadcast waste). Only the `ebgp-unnumbered` variant leaves these interfaces **unnumbered** (IPv6 link-locals only). See [underlay-options.md](underlay-options.md).
 
 The third octet names the link class and the far-end device. Within each pair, the first-named device takes the even host bit and the second-named device takes the odd one:
 

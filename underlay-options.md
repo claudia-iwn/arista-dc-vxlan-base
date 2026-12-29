@@ -5,8 +5,8 @@ Three interchangeable underlay designs, all built by one guided script from [`ad
 ```bash
 uv run underlay --mode ospf --dry-run    # narrate + print config, change nothing
 uv run underlay --mode ospf              # guided: confirm, apply, verify per device
-uv run underlay --mode ebgp31 --yes      # apply everything, no prompts
-uv run underlay --mode ebgp --yes        # unnumbered eBGP, apply everything
+uv run underlay --mode ebgp --yes        # apply everything, no prompts
+uv run underlay --mode ebgp-unnumbered --yes  # unnumbered eBGP, apply everything
 ```
 
 The script discovers management IPs with `clab inspect`, walks device by device (spines, leaves, borders, externals), narrates each step, shows the config, applies it with Netmiko, writes memory, and runs a verification `show` before moving on. Hosts are not configured. Their Loopback0 addresses (`10.0.0.33` to `.38`) are reserved for possible future VXLAN host-to-host use. Use `--configure-hosts` to set them on `lo` anyway.
@@ -85,7 +85,7 @@ flowchart TB
     border2 -- "Et2 10.3.2.2/31 - Et2 10.3.2.3/31" --> external2
 ```
 
-## Option B. eBGP unnumbered (IPv6 link-locals)
+## Option B. eBGP unnumbered (IPv6 link-locals), `--mode ebgp-unnumbered`
 
 - **No IPv4 address on any link interface.** Sessions run over IPv6 link-local addresses (RFC 5549 / RFC 8950): each interface gets `ipv6 enable`, a peer group (`UNDERLAY`) binds the interface to its neighbour's ASN, and IPv4 prefixes (Loopback0/Loopback1 `/32`s) are advertised with IPv6 next hops.
 - Every switch has its own private ASN, so every session is eBGP. This also matches how production fabrics often run EVPN control plane (eBGP everywhere), and it removes link-IP allocation entirely. Only loopbacks need addresses.
@@ -156,7 +156,7 @@ flowchart TB
     border2 -- "Et2 fe80::%Et2 - Et2 fe80::%Et2 (AS 65022-65062)" --> external2
 ```
 
-## Option C. eBGP over /31 links
+## Option C. eBGP over /31 links, `--mode ebgp`
 
 - Same `/31` addresses as the OSPF variant (`10.1/10.2/10.3` from the plan). Each link interface gets its `p2p_ip`, and neighbours are defined by peer IPv4 address (`neighbor <peer-ip> remote-as <ASN>`, activated in the IPv4 address family). No peer group, no IPv6.
 - Every switch has its own private ASN, so every session is eBGP, matching the EVPN control plane the overlay uses. Loopback0/Loopback1 are advertised as `/32` networks, `maximum-paths 2` gives ECMP across both spines.

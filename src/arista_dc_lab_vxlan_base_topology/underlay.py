@@ -8,14 +8,16 @@ result before moving on.
 
 Three underlay variants, selected with --mode:
 
-  ospf    OSPF area 0.0.0.0 on /31 point-to-point links, router-id =
-          Loopback0.
-  ebgp    Unnumbered eBGP: no IPv4 on link interfaces, sessions run
-          over IPv6 link-locals (RFC 5549 / 8950) via a peer group,
-          Loopback0/Loopback1 advertised as /32 networks.
-  ebgp31  eBGP over /31 point-to-point links: same p2p_ip addresses
-          as OSPF, neighbours by peer IPv4 address, Loopback0/
-          Loopback1 advertised as /32 networks, IPv4 unicast only.
+  ospf            OSPF area 0.0.0.0 on /31 point-to-point links,
+                  router-id = Loopback0.
+  ebgp            eBGP over /31 point-to-point links: same p2p_ip
+                  addresses as OSPF, neighbours by peer IPv4 address,
+                  Loopback0/Loopback1 advertised as /32 networks,
+                  IPv4 unicast only.
+  ebgp-unnumbered Unnumbered eBGP: no IPv4 on link interfaces,
+                  sessions run over IPv6 link-locals (RFC 5549 / 8950)
+                  via a peer group, Loopback0/Loopback1 advertised as
+                  /32 networks.
 
 Management IPs are discovered at run time with
 `clab inspect --name <lab> --format json`, so the script works with
@@ -28,13 +30,13 @@ Usage (from the repo root, after `uv sync`):
 
     uv run underlay --mode ospf --dry-run    # narrate only, no changes
     uv run underlay --mode ospf              # guided, confirm per device
-    uv run underlay --mode ebgp31 --yes      # apply everything, no prompts
+    uv run underlay --mode ebgp --yes        # apply everything, no prompts
 
 Validation is a separate, planned step (see underlay-options.md):
 OSPF adjacency via `show ip ospf neighbor`; eBGP adjacency via
 `show bgp summary`, with reachability proven by pinging peer
-Loopback0/1 addresses (there are no link IPs to ping in unnumbered
-ebgp mode).
+Loopback0/1 addresses (there are no link IPs to ping in
+ebgp-unnumbered mode).
 """
 
 from __future__ import annotations
@@ -180,8 +182,8 @@ def build_switch_config(
             f"{len(neighbours)} link interfaces (loopbacks passive), "
             f"maximum-paths {cfg.get('maximum_paths', 1)}"
         )
-    elif mode == "ebgp":
-        pg = plan["underlay"]["ebgp"]["peer_group"]
+    elif mode == "ebgp-unnumbered":
+        pg = plan["underlay"]["ebgp-unnumbered"]["peer_group"]
         lines.append("ipv6 unicast-routing")
         narration.append("ipv6 unicast-routing enabled (BGP runs over IPv6 link-locals)")
         for nb in neighbours:
@@ -216,8 +218,8 @@ def build_switch_config(
             f"link-locals (RFC 8950 next hops); advertising {l0}/32"
             + (f" and {l1}/32" if l1 else "")
         )
-    elif mode == "ebgp31":
-        cfg = plan["underlay"]["ebgp31"]
+    elif mode == "ebgp":
+        cfg = plan["underlay"]["ebgp"]
         plen = cfg["prefix_length"]
         for nb in neighbours:
             lines.append(f"interface {nb['interface']}")
@@ -312,9 +314,9 @@ def prompt(question: str, default: bool = True) -> bool:
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Guided underlay build for arista-dc-vxlan-base (OSPF /31, eBGP unnumbered, or eBGP /31)."
+        description="Guided underlay build for arista-dc-vxlan-base (OSPF /31, eBGP /31, or eBGP unnumbered)."
     )
-    parser.add_argument("--mode", required=True, choices=["ospf", "ebgp", "ebgp31"],
+    parser.add_argument("--mode", required=True, choices=["ospf", "ebgp", "ebgp-unnumbered"],
                         help="Underlay variant to build.")
     parser.add_argument("--plan", default=None, help="Path to addressing-plan.yml.")
     parser.add_argument("--lab", default="arista-dc-vxlan-base", help="Containerlab lab name.")

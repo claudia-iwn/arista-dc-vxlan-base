@@ -145,7 +145,7 @@ The base topology boots unconfigured. The design docs and build script in this r
 
 - [`addressing-plan.yml`](addressing-plan.yml): source of truth for every loopback, link, ASN, tenant, VLAN and VNI.
 - [`addressing-and-numbering-plan.md`](addressing-and-numbering-plan.md): how the numbering reads at a glance.
-- [`underlay-options.md`](underlay-options.md): three underlay variants, each with a Mermaid diagram. Option A is OSPF area 0 on `/31` links. Option B is unnumbered eBGP over IPv6 link-locals. Option C is eBGP over `/31` links.
+- [`underlay-options.md`](underlay-options.md): three underlay variants, each with a Mermaid diagram. Option A is OSPF area 0 on `/31` links (`--mode ospf`). Option B is unnumbered eBGP over IPv6 link-locals (`--mode ebgp-unnumbered`). Option C is eBGP over `/31` links (`--mode ebgp`).
 - [`overlay-options.md`](overlay-options.md): VXLAN/EVPN overlay design. Two tenants, three VLANs each, one L3VNI per tenant.
 
 Build the underlay from the repo root after `uv sync`:
@@ -153,8 +153,8 @@ Build the underlay from the repo root after `uv sync`:
 ```bash
 uv run underlay --mode ospf --dry-run    # narrate and print config, change nothing
 uv run underlay --mode ospf              # guided: confirm, apply, verify per device
-uv run underlay --mode ebgp31 --yes      # apply everything, no prompts
-uv run underlay --mode ebgp --yes        # unnumbered eBGP, apply everything
+uv run underlay --mode ebgp --yes        # apply everything, no prompts
+uv run underlay --mode ebgp-unnumbered --yes  # unnumbered eBGP, apply everything
 ```
 
 The script discovers management IPs with `clab inspect` at run time. Hosts are not configured. Their Loopback0 addresses `.33` to `.38` stay reserved for possible future VXLAN host-to-host use. Use `--configure-hosts` to set them on `lo` anyway.
