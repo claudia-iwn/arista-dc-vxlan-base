@@ -343,10 +343,16 @@ def apply_switch(
             raise RuntimeError(
                 f"Failed to enter privileged EXEC mode on {node} (no # prompt after enable)."
             )
-        config_output = conn.send_config_set(lines)
-        # send_config_set does not raise on rejected lines; surface EOS
-        # `% Invalid input` style errors instead of leaving a half-applied
-        # device looking like a success.
+        # error_pattern makes send_config_set raise ConfigInvalidException
+        # on the first rejected line (Netmiko's default is no pattern, so
+        # errors otherwise pass silently and leave a half-applied device
+        # looking like a success).
+        try:
+            config_output = conn.send_config_set(
+                lines, error_pattern=r"(?m)^%|Invalid input|Incomplete command"
+            )
+        except Exception as exc:
+            raise RuntimeError(f"EOS rejected config on {node}: {exc}") from exc
         bad = [
             line.strip()
             for line in config_output.splitlines()
@@ -381,6 +387,15 @@ def _ospf_bound_interfaces(lines: list[str]) -> list[str]:
     return bound
 
 
+def _iface_alias(name: str) -> str:
+    lower = name.lower()
+    if lower.startswith("ethernet"):
+        return f"et{lower[8:]}"
+    if lower.startswith("loopback"):
+        return f"lo{lower[8:]}"
+    return lower
+
+
 def _verify_ospf(conn: Any, node: str, lines: list[str]) -> str:
     """Assert every OSPF-bound interface shows up in `show ip ospf interface`.
 
@@ -391,24 +406,31 @@ def _verify_ospf(conn: Any, node: str, lines: list[str]) -> str:
     """
     expected = _ospf_bound_interfaces(lines)
     brief = ""
+    missing = expected
     for attempt in range(3):
         brief = conn.send_command("show ip ospf interface brief")
-        present = {
-            row.split()[0].lower()
+        # Accept full names (Ethernet1, Loopback0) and EOS abbreviations
+        # (Et1, Lo0) as tokens anywhere in the brief output.
+        tokens = {
+            token.lower()
             for row in brief.splitlines()
-            if row.split() and not row.split()[0].lower().startswith("interface")
+            for token in row.split()
         }
-        missing = [i for i in expected if i.lower() not in present]
+        missing = [
+            i for i in expected
+            if i.lower() not in tokens and _iface_alias(i) not in tokens
+        ]
         if not missing:
             break
         if attempt < 2:
             time.sleep(2)
-    else:
+    if missing:
         raise RuntimeError(
             f"OSPF verify failed on {node}: interfaces not bound in "
             f"`show ip ospf interface brief`: {', '.join(missing)} "
             f"(expected: {', '.join(expected)}). "
-            f"`ip ospf area` lines were not applied."
+            f"`ip ospf area` lines were not applied.\n"
+            f"--- show ip ospf interface brief ---\n{brief.strip()}"
         )
     return conn.send_command("show ip ospf neighbor")
 
@@ -471,6 +493,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--dry-run", action="store_true",
                         help="Narrate and print configs only; no discovery, no SSH.")
     parser.add_argument("--yes", action="store_true", help="Apply to every node without prompting.")
+    parser.add_argument("--fail-fast", action="store_true",
+                        help="Stop at the first failed node instead of continuing with the rest.")
     parser.add_argument("--only", default=None, help="Comma-separated node names to configure.")
     parser.add_argument("--configure-hosts", action="store_true",
                         help="Also set reserved host Loopback0 addresses on lo. "
@@ -544,6 +568,9 @@ def main(argv: list[str] | None = None) -> int:
         except Exception as exc:  # keep walking the remaining devices
             failures.append(node)
             print(f"    ERROR applying to {node}: {exc}")
+            if args.fail_fast:
+                print("    --fail-fast: stopping at first failure.")
+                break
 
     if hosts:
         print("\n--- Hosts (Loopback0 on lo; all modes) ---")
