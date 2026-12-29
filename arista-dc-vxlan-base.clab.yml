@@ -13,10 +13,13 @@
 # already has them needs no build step and no image load beyond cEOS:
 #   ceos:latest    — must already be loaded locally (licensed Arista image)
 #   alpine:latest  — pulled automatically by Docker/containerlab
-# Hosts use the stock Alpine image only. The topology `exec` below does
-# nothing but bring up the data interface(s) (and build the LACP bond on
-# the dual-homed hosts). No SSH, LLDP, iperf or other tools are baked in;
-# install them on demand inside a running host with `apk add`.
+# Hosts use the stock Alpine image only. The topology `exec` below brings
+# up the data interface(s) (and builds the LACP bond on the dual-homed
+# hosts), then installs openssh+shadow via `apk`, creates the local
+# `admin` account (password `admin`) and starts sshd. No custom image,
+# binds or baked-in tools: LLDP/iperf are still on-demand `apk add`
+# inside a running host. Hosts need outbound internet on first deploy
+# for the `apk` install.
 
 name: arista-dc-vxlan-base
 
@@ -95,39 +98,84 @@ topology:
     # --- Single-homed hosts: one per leaf -------------------------------
     # eth1 is the only data interface; no fabric IP/routing is set here —
     # add that with your EOS/endpoint design. `sleep infinity` keeps the
-    # stock Alpine container alive; no SSH is published for hosts.
+    # stock Alpine container alive; SSH is published on the host port in
+    # `ports:` and the `admin`/`admin` account is created by `exec`.
     host1:
       kind: linux
       image: alpine:latest
       cmd: sleep infinity
       mgmt-ipv4: 172.20.20.141
+      ports:
+        - "24141:22"
       exec:
         - ip link set eth1 mtu 1500
         - ip link set eth1 up
+        - apk add --no-cache openssh shadow
+        - sh -c "id admin >/dev/null 2>&1 || adduser -D -s /bin/sh -h /home/admin admin"
+        - sh -c "echo 'admin:admin' | chpasswd"
+        - ssh-keygen -A
+        - sh -c "sed -i -E 's/^#?PasswordAuthentication.*/PasswordAuthentication yes/' /etc/ssh/sshd_config; grep -q '^PasswordAuthentication' /etc/ssh/sshd_config || echo 'PasswordAuthentication yes' >> /etc/ssh/sshd_config"
+        - sh -c "sed -i -E 's/^#?PermitRootLogin.*/PermitRootLogin no/' /etc/ssh/sshd_config; grep -q '^PermitRootLogin' /etc/ssh/sshd_config || echo 'PermitRootLogin no' >> /etc/ssh/sshd_config"
+        - sh -c "sed -i -E 's/^#?UsePAM.*/UsePAM no/' /etc/ssh/sshd_config; grep -q '^UsePAM' /etc/ssh/sshd_config || echo 'UsePAM no' >> /etc/ssh/sshd_config"
+        - sh -c "mkdir -p /run/sshd /var/empty/sshd; chmod 755 /var/empty/sshd"
+        - sh -c "nohup /usr/sbin/sshd -e >/var/log/sshd.log 2>&1 &"
     host2:
       kind: linux
       image: alpine:latest
       cmd: sleep infinity
       mgmt-ipv4: 172.20.20.142
+      ports:
+        - "24142:22"
       exec:
         - ip link set eth1 mtu 1500
         - ip link set eth1 up
+        - apk add --no-cache openssh shadow
+        - sh -c "id admin >/dev/null 2>&1 || adduser -D -s /bin/sh -h /home/admin admin"
+        - sh -c "echo 'admin:admin' | chpasswd"
+        - ssh-keygen -A
+        - sh -c "sed -i -E 's/^#?PasswordAuthentication.*/PasswordAuthentication yes/' /etc/ssh/sshd_config; grep -q '^PasswordAuthentication' /etc/ssh/sshd_config || echo 'PasswordAuthentication yes' >> /etc/ssh/sshd_config"
+        - sh -c "sed -i -E 's/^#?PermitRootLogin.*/PermitRootLogin no/' /etc/ssh/sshd_config; grep -q '^PermitRootLogin' /etc/ssh/sshd_config || echo 'PermitRootLogin no' >> /etc/ssh/sshd_config"
+        - sh -c "sed -i -E 's/^#?UsePAM.*/UsePAM no/' /etc/ssh/sshd_config; grep -q '^UsePAM' /etc/ssh/sshd_config || echo 'UsePAM no' >> /etc/ssh/sshd_config"
+        - sh -c "mkdir -p /run/sshd /var/empty/sshd; chmod 755 /var/empty/sshd"
+        - sh -c "nohup /usr/sbin/sshd -e >/var/log/sshd.log 2>&1 &"
     host3:
       kind: linux
       image: alpine:latest
       cmd: sleep infinity
       mgmt-ipv4: 172.20.20.143
+      ports:
+        - "24143:22"
       exec:
         - ip link set eth1 mtu 1500
         - ip link set eth1 up
+        - apk add --no-cache openssh shadow
+        - sh -c "id admin >/dev/null 2>&1 || adduser -D -s /bin/sh -h /home/admin admin"
+        - sh -c "echo 'admin:admin' | chpasswd"
+        - ssh-keygen -A
+        - sh -c "sed -i -E 's/^#?PasswordAuthentication.*/PasswordAuthentication yes/' /etc/ssh/sshd_config; grep -q '^PasswordAuthentication' /etc/ssh/sshd_config || echo 'PasswordAuthentication yes' >> /etc/ssh/sshd_config"
+        - sh -c "sed -i -E 's/^#?PermitRootLogin.*/PermitRootLogin no/' /etc/ssh/sshd_config; grep -q '^PermitRootLogin' /etc/ssh/sshd_config || echo 'PermitRootLogin no' >> /etc/ssh/sshd_config"
+        - sh -c "sed -i -E 's/^#?UsePAM.*/UsePAM no/' /etc/ssh/sshd_config; grep -q '^UsePAM' /etc/ssh/sshd_config || echo 'UsePAM no' >> /etc/ssh/sshd_config"
+        - sh -c "mkdir -p /run/sshd /var/empty/sshd; chmod 755 /var/empty/sshd"
+        - sh -c "nohup /usr/sbin/sshd -e >/var/log/sshd.log 2>&1 &"
     host4:
       kind: linux
       image: alpine:latest
       cmd: sleep infinity
       mgmt-ipv4: 172.20.20.144
+      ports:
+        - "24144:22"
       exec:
         - ip link set eth1 mtu 1500
         - ip link set eth1 up
+        - apk add --no-cache openssh shadow
+        - sh -c "id admin >/dev/null 2>&1 || adduser -D -s /bin/sh -h /home/admin admin"
+        - sh -c "echo 'admin:admin' | chpasswd"
+        - ssh-keygen -A
+        - sh -c "sed -i -E 's/^#?PasswordAuthentication.*/PasswordAuthentication yes/' /etc/ssh/sshd_config; grep -q '^PasswordAuthentication' /etc/ssh/sshd_config || echo 'PasswordAuthentication yes' >> /etc/ssh/sshd_config"
+        - sh -c "sed -i -E 's/^#?PermitRootLogin.*/PermitRootLogin no/' /etc/ssh/sshd_config; grep -q '^PermitRootLogin' /etc/ssh/sshd_config || echo 'PermitRootLogin no' >> /etc/ssh/sshd_config"
+        - sh -c "sed -i -E 's/^#?UsePAM.*/UsePAM no/' /etc/ssh/sshd_config; grep -q '^UsePAM' /etc/ssh/sshd_config || echo 'UsePAM no' >> /etc/ssh/sshd_config"
+        - sh -c "mkdir -p /run/sshd /var/empty/sshd; chmod 755 /var/empty/sshd"
+        - sh -c "nohup /usr/sbin/sshd -e >/var/log/sshd.log 2>&1 &"
 
     # --- Dual-homed hosts: one MLAG/LACP bond per leaf pair -------------
     # leaf1+leaf2 -> mlag-host, leaf3+leaf4 -> mlag-host2. bond0 is the
@@ -137,6 +185,8 @@ topology:
       image: alpine:latest
       cmd: sleep infinity
       mgmt-ipv4: 172.20.20.149
+      ports:
+        - "24149:22"
       exec:
         - ip link add bond0 type bond mode 802.3ad miimon 100 lacp_rate fast xmit_hash_policy layer2+3
         - ip link set eth1 down
@@ -149,11 +199,22 @@ topology:
         - ip link set eth1 up
         - ip link set eth2 up
         - ip link set bond0 up
+        - apk add --no-cache openssh shadow
+        - sh -c "id admin >/dev/null 2>&1 || adduser -D -s /bin/sh -h /home/admin admin"
+        - sh -c "echo 'admin:admin' | chpasswd"
+        - ssh-keygen -A
+        - sh -c "sed -i -E 's/^#?PasswordAuthentication.*/PasswordAuthentication yes/' /etc/ssh/sshd_config; grep -q '^PasswordAuthentication' /etc/ssh/sshd_config || echo 'PasswordAuthentication yes' >> /etc/ssh/sshd_config"
+        - sh -c "sed -i -E 's/^#?PermitRootLogin.*/PermitRootLogin no/' /etc/ssh/sshd_config; grep -q '^PermitRootLogin' /etc/ssh/sshd_config || echo 'PermitRootLogin no' >> /etc/ssh/sshd_config"
+        - sh -c "sed -i -E 's/^#?UsePAM.*/UsePAM no/' /etc/ssh/sshd_config; grep -q '^UsePAM' /etc/ssh/sshd_config || echo 'UsePAM no' >> /etc/ssh/sshd_config"
+        - sh -c "mkdir -p /run/sshd /var/empty/sshd; chmod 755 /var/empty/sshd"
+        - sh -c "nohup /usr/sbin/sshd -e >/var/log/sshd.log 2>&1 &"
     mlag-host2:
       kind: linux
       image: alpine:latest
       cmd: sleep infinity
       mgmt-ipv4: 172.20.20.150
+      ports:
+        - "24150:22"
       exec:
         - ip link add bond0 type bond mode 802.3ad miimon 100 lacp_rate fast xmit_hash_policy layer2+3
         - ip link set eth1 down
@@ -166,6 +227,15 @@ topology:
         - ip link set eth1 up
         - ip link set eth2 up
         - ip link set bond0 up
+        - apk add --no-cache openssh shadow
+        - sh -c "id admin >/dev/null 2>&1 || adduser -D -s /bin/sh -h /home/admin admin"
+        - sh -c "echo 'admin:admin' | chpasswd"
+        - ssh-keygen -A
+        - sh -c "sed -i -E 's/^#?PasswordAuthentication.*/PasswordAuthentication yes/' /etc/ssh/sshd_config; grep -q '^PasswordAuthentication' /etc/ssh/sshd_config || echo 'PasswordAuthentication yes' >> /etc/ssh/sshd_config"
+        - sh -c "sed -i -E 's/^#?PermitRootLogin.*/PermitRootLogin no/' /etc/ssh/sshd_config; grep -q '^PermitRootLogin' /etc/ssh/sshd_config || echo 'PermitRootLogin no' >> /etc/ssh/sshd_config"
+        - sh -c "sed -i -E 's/^#?UsePAM.*/UsePAM no/' /etc/ssh/sshd_config; grep -q '^UsePAM' /etc/ssh/sshd_config || echo 'UsePAM no' >> /etc/ssh/sshd_config"
+        - sh -c "mkdir -p /run/sshd /var/empty/sshd; chmod 755 /var/empty/sshd"
+        - sh -c "nohup /usr/sbin/sshd -e >/var/log/sshd.log 2>&1 &"
 
   links:
     # Spine <-> leaf (uplinks)

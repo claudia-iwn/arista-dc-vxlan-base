@@ -32,18 +32,42 @@ configuring them.
 | Leaves | `leaf1`–`leaf4` | `.131`–`.134` | SSH `23131`–`23134`; MLAG pairs: 1+2, 3+4 |
 | Border | `border1`, `border2` | `.135`, `.136` | SSH `23135`, `23136` |
 | External | `external1`, `external2` | `.151`, `.152` | SSH `23151`, `23152` (cEOS as edge routers) |
-| Single-homed hosts | `host1`–`host4` | `.141`–`.144` | One per leaf, on leaf `eth1` |
-| Dual-homed hosts | `mlag-host`, `mlag-host2` | `.149`, `.150` | One LACP `bond0` per leaf pair, on leaf `eth5` |
+| Single-homed hosts | `host1`–`host4` | `.141`–`.144` | One per leaf, on leaf `eth1`; SSH `24141`–`24144` |
+| Dual-homed hosts | `mlag-host`, `mlag-host2` | `.149`, `.150` | One LACP `bond0` per leaf pair, on leaf `eth5`; SSH `24149`, `24150` |
 
 Management network: Docker bridge `clab`, `172.20.20.0/24`
 (`mgmt:` block in the topology file). All management IPs are static.
 
-Host behaviour is deliberately minimal: the topology `exec` only brings
-up `eth1` (MTU 1500) on single-homed hosts, or builds the
-`802.3ad`/`bond0` LACP bond on the dual-homed hosts. No fabric IPs,
-routes, SSH, LLDP or iperf are configured — see
+Host behaviour: the topology `exec` brings up `eth1` (MTU 1500) on
+single-homed hosts, or builds the `802.3ad`/`bond0` LACP bond on the
+dual-homed hosts, then installs `openssh` + `shadow` via `apk`,
+creates the local `admin` account and starts `sshd` (see
+[Access and credentials](#access-and-credentials)). No fabric IPs,
+routes, LLDP or iperf are configured — see
 [Adding tools to a host](#adding-tools-to-a-host) for on-demand installs.
 Container names are `clab-arista-dc-vxlan-base-<node>`.
+
+## Access and credentials
+
+Lab defaults only — change them before connecting anything untrusted.
+
+| Node type | User | Password | Connect (from the lab host) |
+|---|---|---|---|
+| cEOS switches (`spine*`, `leaf*`, `border*`, `external*`) | `admin` | `admin` | `ssh admin@172.20.20.131` (mgmt network) or `ssh -p 23131 admin@localhost` (published host port) |
+| Alpine hosts (`host*`, `mlag-host*`) | `admin` | `admin` | `ssh admin@172.20.20.141` (mgmt network) or `ssh -p 24141 admin@localhost` (published host port) |
+
+cEOS: containerlab creates the `admin` user with password `admin` when
+it deploys a cEOS node. The CLI opens at user privilege; `en` raises
+to privilege 15.
+
+Alpine hosts: the topology `exec` does all of this inside the stock
+`alpine:latest` container on every deploy — `apk add openssh shadow`,
+`adduser` for `admin`, `chpasswd` to set the password, host-key
+generation, and `sshd` started in the background. No custom image, no
+bind mount. The hosts therefore need outbound internet access on first
+deploy for the `apk` install; without it, SSH will not come up and
+`docker exec` (as root) is the fallback. Root SSH login is disabled
+(`PermitRootLogin no`).
 
 ## Topology diagram
 
@@ -60,7 +84,7 @@ topology.
 | containerlab (`clab`) | ≥ 0.48.2 for Git-URL deploy; example used **0.70.2** | Remote deploy via `-t <repo URL>` was added in 0.48.2. Newer versions reconcile in place on re-deploy. |
 | Docker (daemon running) | Any recent Docker Engine | Containerlab runs on Docker. Verify with `docker version` / `docker ps`. |
 | `ceos:latest` | `:latest` tag | **Must already be loaded locally** — cEOS-lab is a licensed Arista image, not pullable from a public registry. Check with `docker image ls \| grep -i ceos`; load it from your Arista tarball if absent. |
-| `alpine:latest` | `:latest` tag | Pulled automatically by Docker on first deploy. No build, no key bind, no custom image. |
+| `alpine:latest` | `:latest` tag | Pulled automatically by Docker on first deploy. No build, no key bind, no custom image. Hosts need outbound internet on first deploy: `exec` runs `apk add openssh shadow` to provide SSH login. |
 
 Intentionally **not** used, unlike the earlier draft of this lab:
 
@@ -120,14 +144,16 @@ redeploying.
 
 ## Adding tools to a host
 
-Hosts are stock `alpine:latest` with `sleep infinity`. Install what you
-need, when you need it, inside a running container — changes do not
-survive redeploy, which is fine for a base lab:
+Hosts are stock `alpine:latest` with `sleep infinity`, plus `openssh`
+and `shadow` already installed by the topology `exec` (SSH login as
+`admin`/`admin` — see [Access and credentials](#access-and-credentials)).
+Install anything else on demand inside a running container — changes do
+not survive redeploy, which is fine for a base lab:
 
 ```bash
 docker exec -it clab-arista-dc-vxlan-base-host1 sh
 # inside the host:
-apk add --no-cache iproute2 iperf3 tcpdump lldpd openssh   # as needed
+apk add --no-cache iproute2 iperf3 tcpdump lldpd   # as needed
 ip -br addr; ip route
 # LLDP on the data interface only (not eth0/management):
 lldpd -I eth1
@@ -141,6 +167,8 @@ the topology deliberately leaves `eth1`/`bond0` unaddressed.
 ```
 .
 ├── README.md
+├── topology.md                     # Mermaid diagram with IPs and interfaces
+├── .gitignore
 └── arista-dc-vxlan-base.clab.yml   # the only topology file (root = remote auto-find)
 ```
 
@@ -151,8 +179,10 @@ by explicit file URL/path.
 
 ## Status
 
-YAML parsed and structurally checked (node/link/image/IP inventory)
-when this repo was created. No live deploy was performed at creation
-time — Docker was not running on the authoring machine and no cEOS image
-was present there. Verify on your lab host with the deploy command
+YAML parsed and structurally checked (node/link/image/IP inventory,
+host SSH `exec` and port uniqueness) when this repo was created and
+after the host SSH setup was added. No live deploy was performed —
+Docker was not running on the authoring machine and no cEOS image was
+present there, so the `apk`/`adduser`/`sshd` host setup has not been
+exercised end to end. Verify on your lab host with the deploy command
 above before relying on it.

@@ -8,7 +8,8 @@ also published on the host at the port shown. Edge labels give the
 interface pair, e.g. `eth1 – eth3` means `spine1:eth1` ↔ `leaf1:eth3`.
 
 Hosts are stock `alpine:latest` with no fabric IP yet — the topology
-only brings up `eth1` (single-homed) or the LACP `bond0` (dual-homed).
+brings up `eth1` (single-homed) or the LACP `bond0` (dual-homed) and
+sets up SSH login as `admin`/`admin` (see README).
 
 ```mermaid
 flowchart TB
@@ -32,12 +33,12 @@ flowchart TB
     end
 
     subgraph hosts["Hosts (stock Alpine)"]
-        host1["host1<br/>172.20.20.141"]
-        host2["host2<br/>172.20.20.142"]
-        host3["host3<br/>172.20.20.143"]
-        host4["host4<br/>172.20.20.144"]
-        mlag_host["mlag-host<br/>172.20.20.149<br/>bond0 (LACP)"]
-        mlag_host2["mlag-host2<br/>172.20.20.150<br/>bond0 (LACP)"]
+        host1["host1<br/>172.20.20.141<br/>SSH :24141"]
+        host2["host2<br/>172.20.20.142<br/>SSH :24142"]
+        host3["host3<br/>172.20.20.143<br/>SSH :24143"]
+        host4["host4<br/>172.20.20.144<br/>SSH :24144"]
+        mlag_host["mlag-host<br/>172.20.20.149<br/>SSH :24149<br/>bond0 (LACP)"]
+        mlag_host2["mlag-host2<br/>172.20.20.150<br/>SSH :24150<br/>bond0 (LACP)"]
     end
 
     %% Spine <-> leaf uplinks
