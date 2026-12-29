@@ -153,7 +153,7 @@ Fabric IP addresses/routes, VLANs and gateways are your design to add, the topol
 
 The base topology boots unconfigured. The design docs and build script in this repo build the underlay and overlay on top of it.
 
-**Clone the repo first if you want to build or verify the underlay.** Deploying from the URL is enough for the bare topology, but the build and verification work needs the scripts and docs in a local working copy. Clone into `github-remote/arista-dc-vxlan-base/` (see [Deploy, from a local clone](#from-a-local-clone)), then run `uv sync` from the clone root. The build script lives in `src/arista_dc_lab_vxlan_base_topology/underlay.py`, exposed as the `underlay` command by `pyproject.toml`, and reads `addressing-plan.yml` from the repo root. Post-build validation for OSPF and eBGP `/31` is built in `validate.py`, exposed as the `validate` command. Validation for eBGP unnumbered is still planned.
+**Clone the repo first if you want to build or verify the underlay.** Deploying from the URL is enough for the bare topology, but the build and verification work needs the scripts and docs in a local working copy. Clone into `github-remote/arista-dc-vxlan-base/` (see [Deploy, from a local clone](#from-a-local-clone)), then run `uv sync` from the clone root. The build script lives in `src/arista_dc_lab_vxlan_base_topology/underlay.py`, exposed as the `underlay` command by `pyproject.toml`, and reads `addressing-plan.yml` from the repo root. Post-build validation for OSPF and eBGP `/31` is built in `validate.py`, exposed as the `validate` command. Validation for eBGP unnumbered is still planned. Break/fix practice is built in `breakfix.py`, exposed as the `breakfix` command: it applies one controlled fault at a time to a lab that passes `validate`, confirms the symptom, and waits while you diagnose and fix it.
 
 - [`addressing-plan.yml`](addressing-plan.yml): source of truth for every loopback, link, ASN, tenant, VLAN and VNI.
 - [`addressing-and-numbering-plan.md`](addressing-and-numbering-plan.md): how the numbering reads at a glance.
@@ -169,6 +169,8 @@ uv run underlay --mode ebgp --yes        # apply everything, no prompts
 uv run underlay --mode ebgp-unnumbered --yes  # unnumbered eBGP, apply everything
 uv run validate --mode ospf              # post-build checks for a built OSPF underlay
 uv run validate --mode ebgp              # post-build checks for a built eBGP /31 underlay
+uv run breakfix --mode ospf --list       # break/fix scenarios for a passing OSPF lab
+uv run breakfix --mode ospf              # pick a fault, diagnose and fix it, then re-verify
 ```
 
 The script discovers management IPs with `clab inspect` at run time. Hosts are not configured. Their Loopback0 addresses `.33` to `.38` stay reserved for possible future VXLAN host-to-host use. Use `--configure-hosts` to set them on `lo` anyway. Switches are saved with `write memory` by default, use `--no-save` for running-config only. `write memory` persists inside the container, run `clab save` afterwards to export the configs for a redeploy.
@@ -185,6 +187,7 @@ The script discovers management IPs with `clab inspect` at run time. Hosts are n
 ├── overlay-options.md
 ├── src/arista_dc_lab_vxlan_base_topology/underlay.py  # guided underlay build script
 ├── src/arista_dc_lab_vxlan_base_topology/validate.py  # post-build OSPF and eBGP /31 validation
+├── src/arista_dc_lab_vxlan_base_topology/breakfix.py  # guided break/fix troubleshooting practice
 ├── scripts/clean-known-hosts.py    # drop stale SSH host keys after a redeploy
 ├── pyproject.toml                  # uv project, netmiko + pyyaml
 ├── Arista-cEOS-Docker-Import-How-To.md  # how to download, verify, import and tag ceos:latest

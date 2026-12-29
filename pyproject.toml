@@ -15,6 +15,7 @@ dependencies = [
 [project.scripts]
 underlay = "arista_dc_lab_vxlan_base_topology.underlay:main"
 validate = "arista_dc_lab_vxlan_base_topology.validate:main"
+breakfix = "arista_dc_lab_vxlan_base_topology.breakfix:main"
 
 [build-system]
 requires = ["uv_build>=0.13.15,<0.14.0"]
