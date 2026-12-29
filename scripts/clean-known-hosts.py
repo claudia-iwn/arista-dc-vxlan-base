@@ -19,15 +19,16 @@ removes them with `ssh-keygen -R` (which also handles hashed entries
 and multi-host lines). `ssh-keygen` leaves a `<known_hosts>.old`
 backup next to the file.
 
-Usage (from the repo root, plain python3, no dependencies):
+Usage (from the repo root, via uv like the other scripts here;
+stdlib only, so no extra dependencies are needed):
 
-    python3 scripts/clean-known-hosts.py                 # running lab
-    python3 scripts/clean-known-hosts.py --lab my-lab
-    python3 scripts/clean-known-hosts.py --subnet 172.20.20.0/24
-    python3 scripts/clean-known-hosts.py --range 172.20.20.9 172.20.20.20
-    python3 scripts/clean-known-hosts.py --ips 172.20.20.9,172.20.20.10
-    python3 scripts/clean-known-hosts.py --dry-run       # report only
-    python3 scripts/clean-known-hosts.py --yes           # skip prompt
+    uv run python scripts/clean-known-hosts.py                  # running lab
+    uv run python scripts/clean-known-hosts.py --lab my-lab
+    uv run python scripts/clean-known-hosts.py --subnet 172.20.20.0/24
+    uv run python scripts/clean-known-hosts.py --range 172.20.20.9 172.20.20.20
+    uv run python scripts/clean-known-hosts.py --ips 172.20.20.9,172.20.20.10
+    uv run python scripts/clean-known-hosts.py --dry-run        # report only
+    uv run python scripts/clean-known-hosts.py --yes            # skip prompt
 """
 
 from __future__ import annotations

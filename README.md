@@ -124,12 +124,12 @@ To configure and keep switch state: configure via the EOS CLI (SSH via the publi
 
 ### Stale SSH host keys after a redeploy
 
-Every redeploy regenerates container host keys, so SSH to a mgmt IP fails with "REMOTE HOST IDENTIFICATION HAS CHANGED". `scripts/clean-known-hosts.py` removes the stale entries (stdlib only, plain `python3`, no `uv sync` needed). With no arguments it takes the mgmt IPs of the running lab from `clab inspect`; a range, subnet, or explicit IP list also works:
+Every redeploy regenerates container host keys, so SSH to a mgmt IP fails with "REMOTE HOST IDENTIFICATION HAS CHANGED". `scripts/clean-known-hosts.py` removes the stale entries; run it with `uv run` like the other scripts in this repo (stdlib only, so no extra dependencies are needed). With no arguments it takes the mgmt IPs of the running lab from `clab inspect`; a range, subnet, or explicit IP list also works:
 
 ```bash
-python3 scripts/clean-known-hosts.py                   # running lab, ask first
-python3 scripts/clean-known-hosts.py --subnet 172.20.20.0/24 --dry-run
-python3 scripts/clean-known-hosts.py --range 172.20.20.9 172.20.20.20 --yes
+uv run python scripts/clean-known-hosts.py                       # running lab, ask first
+uv run python scripts/clean-known-hosts.py --subnet 172.20.20.0/24 --dry-run
+uv run python scripts/clean-known-hosts.py --range 172.20.20.9 172.20.20.20 --yes
 ```
 
 Removal uses `ssh-keygen -R`, so hashed entries and multi-host lines are handled, and a `<known_hosts>.old` backup is left next to the file.
