@@ -122,6 +122,18 @@ clab deploy -t https://github.com/claudia-iwn/arista-dc-vxlan-base --reconfigure
 
 To configure and keep switch state: configure via the EOS CLI (SSH via the published host port, or the mgmt IP from `clab inspect`, or `docker exec -it clab-arista-dc-vxlan-base-leaf1 Cli`), then `clab save` before redeploying.
 
+### Stale SSH host keys after a redeploy
+
+Every redeploy regenerates container host keys, so SSH to a mgmt IP fails with "REMOTE HOST IDENTIFICATION HAS CHANGED". `scripts/clean-known-hosts.py` removes the stale entries (stdlib only, plain `python3`, no `uv sync` needed). With no arguments it takes the mgmt IPs of the running lab from `clab inspect`; a range, subnet, or explicit IP list also works:
+
+```bash
+python3 scripts/clean-known-hosts.py                   # running lab, ask first
+python3 scripts/clean-known-hosts.py --subnet 172.20.20.0/24 --dry-run
+python3 scripts/clean-known-hosts.py --range 172.20.20.9 172.20.20.20 --yes
+```
+
+Removal uses `ssh-keygen -R`, so hashed entries and multi-host lines are handled, and a `<known_hosts>.old` backup is left next to the file.
+
 ## Adding tools to a host
 
 Hosts are stock `alpine:latest` with `sleep infinity`, plus `openssh` and `shadow` already installed by the topology `exec` (SSH login as `admin`/`admin`, see [Access and credentials](#access-and-credentials)). Install anything else on demand inside a running container, changes do not survive redeploy, which is fine for a base lab:
@@ -173,6 +185,7 @@ The script discovers management IPs with `clab inspect` at run time. Hosts are n
 ├── overlay-options.md
 ├── src/arista_dc_lab_vxlan_base_topology/underlay.py  # guided underlay build script
 ├── src/arista_dc_lab_vxlan_base_topology/validate.py  # post-build OSPF and eBGP /31 validation
+├── scripts/clean-known-hosts.py    # drop stale SSH host keys after a redeploy
 ├── pyproject.toml                  # uv project, netmiko + pyyaml
 ├── Arista-cEOS-Docker-Import-How-To.md  # how to download, verify, import and tag ceos:latest
 ├── .gitignore
