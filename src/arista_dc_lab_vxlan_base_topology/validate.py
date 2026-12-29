@@ -30,10 +30,10 @@ Checks, in order:
 8. Mode-specific state:
    - OSPF: database consistency, every switch reports the same LSA
      set, with one Router LSA per switch.
-   - eBGP: the switch's own Loopback0 and Loopback1 /32s are
-     present in `show ip bgp` (the `network` statements). eBGP has
-     no link-state database; loopback reachability proves the /32
-     advertisements propagate.
+   - eBGP: the switch's own Loopback0 and Loopback1 /32s and each
+     /31 link subnet are present in `show ip bgp` (the `network`
+     statements). eBGP has no link-state database; loopback
+     reachability proves the advertisements propagate.
 
 Hosts are not checked: host Loopback0 addresses live on Linux `lo`
 only and are not reachable from the fabric.
@@ -43,6 +43,10 @@ Usage (from the repo root, after `uv sync`):
     uv run validate --mode ospf
     uv run validate --mode ebgp
 
+Run after every switch has been built. Adjacency checks retry for
+about 15 seconds, so sessions still converging after the last node
+are given time to come up.
+
 If the lab was built with the other protocol, validation stops early
 with a wrong-mode message instead of failing every adjacency check.
 """
@@ -50,6 +54,7 @@ with a wrong-mode message instead of failing every adjacency check.
 from __future__ import annotations
 
 import argparse
+import ipaddress
 import json
 import re
 import subprocess
@@ -84,7 +89,7 @@ MODE_SUMMARIES: dict[str, str] = {
         "eBGP over /31 links is validated end to end, with every neighbour "
         "Established at the expected remote AS, every loopback reachable "
         "from every switch, ECMP across both spines, IP MTU 9214 on every "
-        "link, and the switch's own loopback /32s present in the BGP table. "
+        "link, and the switch's own loopback /32s and /31 link subnets present in the BGP table. "
         "The fabric is therefore a working transport for an overlay, but it "
         "still has no VXLAN, EVPN, MLAG, or tenant addressing. The next "
         "build step can be static HER, HER with EVPN, or VXLAN for one "
@@ -185,7 +190,11 @@ def parse_bgp_summary(
     for line in text.splitlines():
         tokens = line.split()
         start = next((i for i, t in enumerate(tokens) if ip.match(t)), None)
-        if start is None or len(tokens) - start < 12:
+        # Need only up to the State column (start + 8). Trailing
+        # PfxRcd/PfxAcc/PfxAdv columns may be omitted for neighbours
+        # that have never connected, and requiring them dropped those
+        # rows entirely, reporting a down neighbour as `absent`.
+        if start is None or len(tokens) - start < 9:
             continue
         if tokens[start + 1] not in ("4", "6") or not tokens[start + 2].isdigit():
             continue
@@ -323,7 +332,7 @@ def _ping(conn: Any, ip: str) -> str:
 
 
 def check_adjacencies(
-    conn: Any, plan: dict[str, Any], node: str, attempts: int = 3
+    conn: Any, plan: dict[str, Any], node: str, attempts: int = 6, delay: float = 3.0
 ) -> tuple[bool, str]:
     expected = neighbours_by_node(plan).get(node, [])
     problems: list[str] = []
@@ -349,7 +358,7 @@ def check_adjacencies(
         if not problems:
             break
         if attempt < attempts - 1:
-            time.sleep(2)
+            time.sleep(delay)
     if problems:
         return False, "; ".join(problems)
     return True, f"{len(expected)} neighbour(s) FULL"
@@ -373,15 +382,21 @@ def check_bgp_process(
 
 
 def check_bgp_adjacencies(
-    conn: Any, plan: dict[str, Any], node: str, attempts: int = 3
+    conn: Any, plan: dict[str, Any], node: str, attempts: int = 6, delay: float = 3.0
 ) -> tuple[bool, str]:
-    """Every expected /31 neighbour is Established at the expected AS."""
+    """Every expected /31 neighbour is Established at the expected AS.
+
+    Retried for up to about 15 seconds: BGP sessions on the far side of
+    a node can still be converging when validation starts, and a
+    neighbour that is not listed yet (or not Established yet) is not
+    proof of a bad config.
+    """
     expected = neighbours_by_node(plan).get(node, [])
     problems: list[str] = []
+    last_summary = ""
     for attempt in range(attempts):
-        _router_id, _local_as, observed = parse_bgp_summary(
-            conn.send_command("show bgp summary")
-        )
+        last_summary = conn.send_command("show bgp summary")
+        _router_id, _local_as, observed = parse_bgp_summary(last_summary)
         problems = []
         for nb in expected:
             address = nb.get("peer_p2p_ip")
@@ -401,26 +416,37 @@ def check_bgp_adjacencies(
         if not problems:
             break
         if attempt < attempts - 1:
-            time.sleep(2)
+            time.sleep(delay)
     if problems:
-        return False, "; ".join(problems)
+        # Include the raw summary so a parse problem is distinguishable
+        # from neighbours that are genuinely not listed.
+        return False, "; ".join(problems) + f" (last `show bgp summary`:\n{last_summary.strip()})"
     return True, f"{len(expected)} neighbour(s) Established"
 
 
 def check_bgp_advertisements(
     conn: Any, plan: dict[str, Any], node: str
 ) -> tuple[bool, str]:
-    """The switch's own Loopback0/Loopback1 /32s are present in BGP."""
-    loopbacks = [plan["loopback0"][node]]
+    """The switch's own Loopback0/Loopback1 /32s and /31 link subnets are in BGP.
+
+    The /31 subnets matter for return traffic: replies to a ping sent
+    from a /31 interface address need a route to that address, which
+    only exists when the /31 network is advertised.
+    """
+    prefixes = [f"{plan['loopback0'][node]}/32"]
     if node in plan.get("loopback1", {}):
-        loopbacks.append(plan["loopback1"][node])
+        prefixes.append(f"{plan['loopback1'][node]}/32")
+    plen = plan["underlay"]["ebgp"]["prefix_length"]
+    for nb in neighbours_by_node(plan).get(node, []):
+        base = ipaddress.ip_network(f"{nb['p2p_ip']}/{plen}", strict=False)
+        prefixes.append(f"{base.network_address}/{plen}")
     missing = [
-        ip for ip in loopbacks
-        if "BGP routing table entry for" not in conn.send_command(f"show ip bgp {ip}/32")
+        prefix for prefix in prefixes
+        if "BGP routing table entry for" not in conn.send_command(f"show ip bgp {prefix}")
     ]
     if missing:
         return False, f"not in BGP table: {', '.join(missing)}"
-    return True, f"own loopback /32s advertised: {', '.join(loopbacks)}"
+    return True, f"own prefixes advertised: {', '.join(prefixes)}"
 
 
 def check_loopback_reachability(

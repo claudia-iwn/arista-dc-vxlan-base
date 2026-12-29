@@ -166,7 +166,7 @@ flowchart TB
 ## Option C. eBGP over /31 links, `--mode ebgp`
 
 - Same `/31` addresses as the OSPF variant (`10.1/10.2/10.3` from the plan). Each link interface gets its `p2p_ip`, and neighbours are defined by peer IPv4 address (`neighbor <peer-ip> remote-as <ASN>`, activated in the IPv4 address family). No peer group, no IPv6.
-- Every switch has its own private ASN, so every session is eBGP, matching the EVPN control plane the overlay uses. Loopback0/Loopback1 are advertised as `/32` networks, `maximum-paths 2` gives ECMP across both spines.
+- Every switch has its own private ASN, so every session is eBGP, matching the EVPN control plane the overlay uses. Loopback0/Loopback1 are advertised as `/32` networks, `maximum-paths 2` gives ECMP across both spines. Each `/31` link subnet is advertised too: a router forwarding to a loopback sends from its `/31` interface address, and without the `/31` in BGP the destination has no route back to that source, so every multi-hop ping fails even though the loopback `/32`s propagate. OSPF does not need this, because it advertises connected networks.
 - **Why add it:** eBGP without the link-local discovery complexity of Option B. You get BGP everywhere plus pingable link addresses for troubleshooting, at the cost of keeping the `10.1/10.2/10.3` allocation in the plan.
 
 Example (spine1, eBGP /31):
@@ -187,6 +187,12 @@ router bgp 65001
       maximum-paths 2
    network 10.0.0.1/32
    network 10.0.1.1/32
+   network 10.1.1.0/31
+   network 10.1.2.0/31
+   network 10.1.3.0/31
+   network 10.1.4.0/31
+   network 10.2.1.0/31
+   network 10.2.2.0/31
 ```
 
 

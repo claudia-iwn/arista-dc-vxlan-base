@@ -14,8 +14,9 @@ Three underlay variants, selected with --mode:
                   router-id = Loopback0.
   ebgp            eBGP over /31 point-to-point links: same p2p_ip
                   addresses as OSPF, neighbours by peer IPv4 address,
-                  Loopback0/Loopback1 advertised as /32 networks,
-                  IPv4 unicast only.
+                  Loopback0/Loopback1 advertised as /32 networks plus
+                  each /31 link subnet (so replies route back to /31
+                  source addresses), IPv4 unicast only.
   ebgp-unnumbered Unnumbered eBGP: no IPv4 on link interfaces,
                   sessions run over IPv6 link-locals (RFC 5549 / 8950)
                   via a peer group, Loopback0/Loopback1 advertised as
@@ -47,6 +48,7 @@ adjacencies yet.
 from __future__ import annotations
 
 import argparse
+import ipaddress
 import json
 import re
 import subprocess
@@ -75,7 +77,8 @@ MODE_SUMMARIES: dict[str, str] = {
     ),
     "ebgp": (
         "eBGP runs on every /31 point-to-point link with a unique ASN per switch, "
-        "Loopback0 and Loopback1 advertised as /32 networks, maximum-paths 2 for "
+        "Loopback0 and Loopback1 advertised as /32 networks plus each /31 link subnet, "
+        "maximum-paths 2 for "
         "ECMP across both spines, and IP MTU 9214 on every link. This build is "
         "transport only, so there is no VXLAN, EVPN, MLAG, or tenant addressing yet. "
         "From here you can add static HER for BUM without a control plane, HER with "
@@ -331,10 +334,21 @@ def build_switch_config(
         lines.append(f"   network {l0}/32")
         if l1:
             lines.append(f"   network {l1}/32")
+        # Advertise the /31 link subnets as well. BGP neighbours peer by
+        # their /31 address, and a router forwarding a ping to a loopback
+        # sends from its /31 interface address. Without the /31s in BGP
+        # the destination has no route back to that source address and
+        # every multi-hop ping fails even though the loopback /32s
+        # propagate fine. (OSPF does not need this: it advertises
+        # connected networks.)
+        for nb in neighbours:
+            base = ipaddress.ip_network(f"{nb['p2p_ip']}/{plen}", strict=False)
+            lines.append(f"   network {base.network_address}/{plen}")
         narration.append(
             f"eBGP AS {asn}, router-id {l0}; IPv4 /31 neighbours by address, "
             f"maximum-paths {cfg.get('maximum_paths', 1)}; advertising {l0}/32"
             + (f" and {l1}/32" if l1 else "")
+            + f", plus each /31 link subnet so replies route back to /31 source addresses"
         )
     else:  # pragma: no cover - argparse restricts the choice
         raise SystemExit(f"Unknown mode: {mode}")
@@ -477,27 +491,45 @@ def _verify_bgp(conn: Any, node: str, lines: list[str]) -> str:
     """Assert the BGP process is up with its router-id and neighbours listed.
 
     Local only: neighbours are listed (Idle/Active) before they reach
-    Established, which depends on peers being configured first.
+    Established, which depends on peers being configured first. Retried
+    like the OSPF verify, so a process that is still coming up right
+    after `send_config_set` does not fail the node. On failure the raw
+    `show bgp summary` and the running `router bgp` section are included,
+    so the output shows whether the config landed at all.
     """
-    summary = conn.send_command("show bgp summary")
-    # EOS 4.37 prints `Router identifier <ip>, local AS number <asn>`
-    # (no `BGP` prefix).
-    if "Router identifier" not in summary or "local AS number" not in summary:
-        raise RuntimeError(
-            f"BGP verify failed on {node}: no BGP process in `show bgp summary`."
-        )
     expected_ips = [
         m.group(1)
         for line in lines
         if (m := re.match(r"\s*neighbor (\d+\.\d+\.\d+\.\d+) remote-as", line))
     ]
-    missing = [ip for ip in expected_ips if ip not in summary]
-    if missing:
+    summary = ""
+    missing: list[str] = []
+    for attempt in range(3):
+        summary = conn.send_command("show bgp summary")
+        # EOS 4.37 prints `Router identifier <ip>, local AS number <asn>`
+        # (no `BGP` prefix).
+        if "Router identifier" in summary and "local AS number" in summary:
+            missing = [ip for ip in expected_ips if ip not in summary]
+            if not missing:
+                return summary
+        if attempt < 2:
+            time.sleep(2)
+    try:
+        running = conn.send_command("show running-config | section router bgp")
+    except Exception:
+        running = "(running-config section unavailable)"
+    if "Router identifier" not in summary or "local AS number" not in summary:
         raise RuntimeError(
-            f"BGP verify failed on {node}: neighbours missing from "
-            f"`show bgp summary`: {', '.join(missing)}."
+            f"BGP verify failed on {node}: no BGP process in `show bgp summary`.\n"
+            f"--- show bgp summary ---\n{summary.strip()}\n"
+            f"--- show running-config | section router bgp ---\n{running.strip()}"
         )
-    return summary
+    raise RuntimeError(
+        f"BGP verify failed on {node}: neighbours missing from "
+        f"`show bgp summary`: {', '.join(missing)}.\n"
+        f"--- show bgp summary ---\n{summary.strip()}\n"
+        f"--- show running-config | section router bgp ---\n{running.strip()}"
+    )
 
 
 def apply_host(node: str, mgmt_ip: str, ip: str) -> str:
