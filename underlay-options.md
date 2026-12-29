@@ -101,6 +101,7 @@ Example (spine1, eBGP unnumbered):
 
 ```
 ipv6 unicast-routing
+ip routing ipv6 interfaces
 interface Ethernet1
    no switchport
    mtu 9214
@@ -120,7 +121,7 @@ router bgp 65001
       neighbor UNDERLAY activate
 ```
 
-Note: EOS requires a peer group for interface neighbours, and IPv6 routing must be enabled even though no global IPv6 addressing is used. The link-locals are the transport. This is the fiddliest part of the variant; the script generates it, but read the generated config in `--dry-run` before applying.
+Note: EOS requires a peer group for interface neighbours, and IPv6 routing must be enabled even though no global IPv6 addressing is used. The link-locals are the transport. `ip routing ipv6 interfaces` enables addressless forwarding, so IPv4 packets can leave an interface that only has an IPv6 link-local address. Without it, direct-neighbour pings work but every transit route blackholes even with all sessions `Established`. This is the fiddliest part of the variant; the script generates it, but read the generated config in `--dry-run` before applying.
 
 
 Diagram (underlay only). No IPv4 addresses on link interfaces. MLAG peer links and host links carry no underlay protocol and are omitted.

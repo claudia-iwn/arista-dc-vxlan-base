@@ -276,7 +276,16 @@ def build_switch_config(
     elif mode == "ebgp-unnumbered":
         pg = plan["underlay"]["ebgp-unnumbered"]["peer_group"]
         lines.append("ipv6 unicast-routing")
-        narration.append("ipv6 unicast-routing enabled (BGP runs over IPv6 link-locals)")
+        # Addressless forwarding: without this, IPv4 packets forwarded
+        # out an interface that only has an IPv6 link-local address are
+        # blackholed, so direct-neighbour pings work but every transit
+        # route fails even though all BGP sessions are Established.
+        lines.append("ip routing ipv6 interfaces")
+        narration.append(
+            "ipv6 unicast-routing and ip routing ipv6 interfaces enabled "
+            "(BGP runs over IPv6 link-locals; IPv4 forwarding over "
+            "LLA-only interfaces)"
+        )
         for nb in neighbours:
             lines.append(f"interface {nb['interface']}")
             lines.append("   no switchport")

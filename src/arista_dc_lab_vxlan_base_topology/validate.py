@@ -279,14 +279,26 @@ def parse_unnumbered_neighbors(text: str) -> dict[str, dict[str, str]]:
         if wide:
             if len(tokens) - start < 3 or not tokens[start + 1].isdigit():
                 continue
-            neighbours[scope] = {"as": tokens[start + 1], "state": tokens[start + 2]}
+            row = {"as": tokens[start + 1], "state": tokens[start + 2]}
         else:
             if len(tokens) - start < 9:
                 continue
             if tokens[start + 1] not in ("4", "6") or not tokens[start + 2].isdigit():
                 continue
-            neighbours[scope] = {"as": tokens[start + 2], "state": tokens[start + 8]}
+            row = {"as": tokens[start + 2], "state": tokens[start + 8]}
+        # One interface can show several link-local addresses, one of
+        # which may be stuck in Connect while another is Established.
+        # Keep the Established row, not whichever address prints last.
+        existing = neighbours.get(scope)
+        if existing and _bgp_state_rank(existing["state"]) > _bgp_state_rank(row["state"]):
+            continue
+        neighbours[scope] = row
     return neighbours
+
+
+def _bgp_state_rank(state: str) -> int:
+    """Rank BGP session states so Established wins over Connect/Idle."""
+    return 2 if state in ("Estab", "Established") else 1 if state in ("Active", "OpenSent", "OpenConfirm") else 0
 
 
 def _iface_equal(expected: str, observed: str) -> bool:
