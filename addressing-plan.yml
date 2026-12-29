@@ -188,6 +188,49 @@ host_links:
 # Overlay numbering (used by the overlay design, not by underlay.py):
 # VNI = tenant_id * 10000 + VLAN id (tenant portion 5 digits, VLAN
 # portion 4 digits). Subnet third octet = VLAN id.
+#
+# Phase 1 overlay builds tenant-a only (L2-only VXLAN, static HER flood
+# lists, MLAG on both leaf pairs). See overlay-options.md for the
+# phase plan; overlay.py reads this section.
+overlay:
+  # Phase 1 tenant: selected by name from `tenants` below. VLANs 101-103
+  # map to VNIs 10101-10103 (VNI = tenant_id * 10000 + VLAN id).
+  phase1_tenant: tenant-a
+
+  # MLAG pairs. The peer link is the two Eth6/Eth7 veth pairs between
+  # each pair (see peer_links above), LACP channel-group <channel>,
+  # carried as a trunk. Keepalive runs over the management network
+  # (EOS `peer-address heartbeat <peer mgmt IP> vrf MGMT`); mgmt IPs
+  # are dynamic, so overlay.py resolves the peer's address at build
+  # time with `clab inspect`. Nothing to pin here.
+  mlag:
+    - { domain_id: MLAG-LEAF12, switches: [leaf1, leaf2], peer_link_channel: 100 }
+    - { domain_id: MLAG-LEAF34, switches: [leaf3, leaf4], peer_link_channel: 100 }
+  keepalive:
+    method: heartbeat-management   # peer-address heartbeat <peer mgmt IP> vrf MGMT
+    vrf: MGMT
+
+  # Dual-homed host ports: the same channel-group / MLAG id on both
+  # leaves of a pair. One id per device is enough (each leaf has at
+  # most one dual-homed host); an MLAG id cannot be reused on another
+  # interface of the same switch.
+  host_facing:
+    channel_group: 10             # channel-group 10 mode active + Port-Channel10
+    mlag_id: 10                  # `mlag 10` on the host Port-Channel
+
+  # Host attachment for the overlay. `vlan` is the tenant VLAN id,
+  # `ip` the static host address (first host of each VLAN takes .10,
+  # the second .11 — hosts in the same VLAN share one subnet), and
+  # `interface` the Linux interface that carries it: eth1 for
+  # single-homed hosts, the 802.3ad bond0 for dual-homed ones.
+  hosts:
+    host1:      { vlan: 101, ip: 192.168.101.10, interface: eth1 }
+    host4:      { vlan: 101, ip: 192.168.101.11, interface: eth1 }
+    host2:      { vlan: 102, ip: 192.168.102.10, interface: eth1 }
+    mlag-host:  { vlan: 102, ip: 192.168.102.11, interface: bond0 }
+    host3:      { vlan: 103, ip: 192.168.103.10, interface: eth1 }
+    mlag-host2: { vlan: 103, ip: 192.168.103.11, interface: bond0 }
+
 tenants:
   - id: 1
     name: tenant-a
