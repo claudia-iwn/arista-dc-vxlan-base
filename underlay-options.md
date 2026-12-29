@@ -114,10 +114,10 @@ router bgp 65001
    address-family ipv4
       neighbor UNDERLAY activate
       neighbor UNDERLAY next-hop address-family ipv6 originate
+      network 10.0.0.1/32
+      network 10.0.1.1/32
    address-family ipv6
       neighbor UNDERLAY activate
-   network 10.0.0.1/32
-   network 10.0.1.1/32
 ```
 
 Note: EOS requires a peer group for interface neighbours, and IPv6 routing must be enabled even though no global IPv6 addressing is used. The link-locals are the transport. This is the fiddliest part of the variant; the script generates it, but read the generated config in `--dry-run` before applying.

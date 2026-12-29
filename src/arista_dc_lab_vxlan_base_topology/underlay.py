@@ -299,11 +299,15 @@ def build_switch_config(
         lines.append("   address-family ipv4")
         lines.append(f"      neighbor {pg} activate")
         lines.append(f"      neighbor {pg} next-hop address-family ipv6 originate")
+        # `network` belongs to an address family. It must stay inside
+        # address-family ipv4: after `address-family ipv6` the same
+        # line is parsed as an IPv6 network and EOS rejects the IPv4
+        # addresses.
+        lines.append(f"      network {l0}/32")
+        if l1:
+            lines.append(f"      network {l1}/32")
         lines.append("   address-family ipv6")
         lines.append(f"      neighbor {pg} activate")
-        lines.append(f"   network {l0}/32")
-        if l1:
-            lines.append(f"   network {l1}/32")
         narration.append(
             f"eBGP AS {asn}, router-id {l0}; peer-group {pg} over IPv6 "
             f"link-locals (RFC 8950 next hops); advertising {l0}/32"
