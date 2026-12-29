@@ -5,7 +5,7 @@ deployed straight from this GitHub repository — no clone, no build step,
 no custom images:
 
 ```bash
-clab deploy -t https://github.com/claudia-iwn/clab-arista-dc-vxlan-base
+clab deploy -t https://github.com/claudia-iwn/arista-dc-vxlan-base
 ```
 
 Containerlab clones this repo into the current directory and auto-finds
@@ -35,8 +35,16 @@ configuring them.
 | Single-homed hosts | `host1`–`host4` | `.141`–`.144` | One per leaf, on leaf `eth1`; SSH `24141`–`24144` |
 | Dual-homed hosts | `mlag-host`, `mlag-host2` | `.149`, `.150` | One LACP `bond0` per leaf pair, on leaf `eth5`; SSH `24149`, `24150` |
 
-Management network: Docker bridge `clab`, `172.20.20.0/24`
-(`mgmt:` block in the topology file). All management IPs are static.
+Management network: there is no `mgmt:` block, so containerlab's
+defaults apply (Docker bridge `clab`, `172.20.20.0/24`, gateway
+`172.20.20.1`) — the file does not force a management network on hosts
+with a custom containerlab/Docker setup. The per-node `mgmt-ipv4`
+values in the table above are a pinned-address example that fits that
+default subnet. Pinned addresses can collide with another lab already
+using them on the shared `clab` network: if a deploy fails on an
+address conflict, change the pins or remove them and let containerlab
+allocate addresses instead (`clab inspect` then reports the assigned
+addresses).
 
 Host behaviour: the topology `exec` brings up `eth1` (MTU 1500) on
 single-homed hosts, or builds the `802.3ad`/`bond0` LACP bond on the
@@ -103,20 +111,44 @@ you need bit-for-bit repeatability.
 
 ### From the repository URL (the point of this repo)
 
+Recommended layout: keep remote-deployed labs under one parent folder
+(`github-remote`), separate from hand-written local labs. Containerlab
+clones each repo into a subfolder of its current directory, so deploy
+from the parent and the clone lands in `github-remote/arista-dc-vxlan-base/`:
+
 ```bash
-mkdir -p ~/containerlab/github-lab && cd ~/containerlab/github-lab
-clab deploy -t https://github.com/claudia-iwn/clab-arista-dc-vxlan-base
+mkdir -p ~/containerlab/github-remote
+cd ~/containerlab/github-remote
+clab deploy -t https://github.com/claudia-iwn/arista-dc-vxlan-base
 ```
 
-This clones the repo into `./clab-arista-dc-vxlan-base/` and deploys
-from there. Re-running the same command fetches the latest `main`
-instead of re-cloning.
+This clones the repo (shallow, `--depth 1`) into
+`./arista-dc-vxlan-base/` and deploys the single `*.clab.yml` found in
+its root. Re-running the same command fetches the latest `main`
+instead of re-cloning. The result:
+
+```
+~/containerlab/github-remote/
+└── arista-dc-vxlan-base/          # repo clone (containerlab creates this)
+    ├── arista-dc-vxlan-base.clab.yml
+    ├── README.md
+    ├── topology.md
+    └── clab-arista-dc-vxlan-base/ # lab state: TLS certs, saved configs
+```
+
+The `clab-arista-dc-vxlan-base/` state directory is created inside the
+clone, next to the topology file (its name follows `clab-<lab name>`,
+not the repo). One `github-remote/<repo>` folder per remote lab keeps
+URL deploys tidy and makes it obvious where each lab's topology and
+saved configs live.
 
 ### From a local clone
 
 ```bash
-git clone https://github.com/claudia-iwn/clab-arista-dc-vxlan-base.git
-cd clab-arista-dc-vxlan-base
+mkdir -p ~/containerlab/github-remote
+cd ~/containerlab/github-remote
+git clone https://github.com/claudia-iwn/arista-dc-vxlan-base.git
+cd arista-dc-vxlan-base
 clab deploy
 ```
 
@@ -128,12 +160,12 @@ directory fails with "no topology files found", exactly as with the
 `clab-via-remote` lab.
 
 ```bash
-cd clab-arista-dc-vxlan-base
+cd ~/containerlab/github-remote/arista-dc-vxlan-base
 clab inspect
 clab inspect --all          # from anywhere
 clab destroy -y             # this lab only
 clab destroy -a -y          # all labs (does not remove lab directories)
-clab deploy -t https://github.com/claudia-iwn/clab-arista-dc-vxlan-base --reconfigure
+clab deploy -t https://github.com/claudia-iwn/arista-dc-vxlan-base --reconfigure
                             # clean redeploy from the remote (wipes saved configs)
 ```
 

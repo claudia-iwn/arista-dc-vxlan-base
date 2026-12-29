@@ -2,10 +2,12 @@
 
 16 nodes, 28 links. Every link is a `veth` pair at MTU **9214**.
 
-Each node label shows its **management IPv4** (`mgmt-ipv4`) on the
-`clab` management network (`172.20.20.0/24`, `eth0`). Switch SSH is
-also published on the host at the port shown. Edge labels give the
-interface pair, e.g. `eth1 – eth3` means `spine1:eth1` ↔ `leaf1:eth3`.
+Each node label shows its **management IPv4** (`mgmt-ipv4`) — a
+pinned-address example. There is no `mgmt:` block, so containerlab's
+default management network applies (`172.20.20.0/24`, `eth0`). Switch
+SSH is also published on the host at the port shown. Edge labels give
+the interface pair, e.g. `eth1 – eth3` means `spine1:eth1` ↔
+`leaf1:eth3`.
 
 Hosts are stock `alpine:latest` with no fabric IP yet — the topology
 brings up `eth1` (single-homed) or the LACP `bond0` (dual-homed) and
