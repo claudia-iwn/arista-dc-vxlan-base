@@ -5,7 +5,7 @@ deployed straight from this GitHub repository — no clone, no build step,
 no custom images:
 
 ```bash
-clab deploy -t https://github.com/<owner>/clab-arista-dc-vxlan-base
+clab deploy -t https://github.com/claudia-iwn/clab-arista-dc-vxlan-base
 ```
 
 Containerlab clones this repo into the current directory and auto-finds
@@ -81,7 +81,7 @@ you need bit-for-bit repeatability.
 
 ```bash
 mkdir -p ~/containerlab/github-lab && cd ~/containerlab/github-lab
-clab deploy -t https://github.com/<owner>/clab-arista-dc-vxlan-base
+clab deploy -t https://github.com/claudia-iwn/clab-arista-dc-vxlan-base
 ```
 
 This clones the repo into `./clab-arista-dc-vxlan-base/` and deploys
@@ -91,7 +91,7 @@ instead of re-cloning.
 ### From a local clone
 
 ```bash
-git clone https://github.com/<owner>/clab-arista-dc-vxlan-base.git
+git clone https://github.com/claudia-iwn/clab-arista-dc-vxlan-base.git
 cd clab-arista-dc-vxlan-base
 clab deploy
 ```
@@ -109,7 +109,7 @@ clab inspect
 clab inspect --all          # from anywhere
 clab destroy -y             # this lab only
 clab destroy -a -y          # all labs (does not remove lab directories)
-clab deploy -t https://github.com/<owner>/clab-arista-dc-vxlan-base --reconfigure
+clab deploy -t https://github.com/claudia-iwn/clab-arista-dc-vxlan-base --reconfigure
                             # clean redeploy from the remote (wipes saved configs)
 ```
 

@@ -3,7 +3,7 @@
 # Deploy from the repository URL (clones this repo into the current
 # directory, then deploys the single *.clab.yml found in its root):
 #
-#   clab deploy -t https://github.com/<owner>/clab-arista-dc-vxlan-base
+#   clab deploy -t https://github.com/claudia-iwn/clab-arista-dc-vxlan-base
 #
 # This is a BASE topology only: no startup-config files are included, so
 # the switches boot unconfigured. Bring your own EOS configs (underlay,
