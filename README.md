@@ -18,33 +18,35 @@ not the URL.
 **Base topology only.** The switches boot **unconfigured** — this repo
 contains no `startup-config` files, no underlay/VXLAN/EVPN/MLAG EOS
 configuration, and no fabric IP addressing for the hosts. It gives you
-the wiring and the management addressing so you can build and test a
-design on top of it. Persist switch configs with `clab save` after
-configuring them.
+the wiring so you can build and test a design on top of it.
+Management addresses are assigned dynamically by containerlab/Docker
+(see [Topology](#topology)). Persist switch configs with `clab save`
+after configuring them.
 
 ## Topology
 
 16 nodes, 28 links, all data links at MTU 9214.
 
-| Group | Nodes | Management IPv4 (172.20.20.0/24) | Notes |
+| Group | Nodes | SSH (published host port) | Notes |
 |---|---|---|---|
-| Spines | `spine1`, `spine2` | `.121`, `.122` | SSH published as `23121`, `23122` |
-| Leaves | `leaf1`–`leaf4` | `.131`–`.134` | SSH `23131`–`23134`; MLAG pairs: 1+2, 3+4 |
-| Border | `border1`, `border2` | `.135`, `.136` | SSH `23135`, `23136` |
-| External | `external1`, `external2` | `.151`, `.152` | SSH `23151`, `23152` (cEOS as edge routers) |
-| Single-homed hosts | `host1`–`host4` | `.141`–`.144` | One per leaf, on leaf `eth1`; SSH `24141`–`24144` |
-| Dual-homed hosts | `mlag-host`, `mlag-host2` | `.149`, `.150` | One LACP `bond0` per leaf pair, on leaf `eth5`; SSH `24149`, `24150` |
+| Spines | `spine1`, `spine2` | `23121`, `23122` | — |
+| Leaves | `leaf1`–`leaf4` | `23131`–`23134` | MLAG pairs: 1+2, 3+4 |
+| Border | `border1`, `border2` | `23135`, `23136` | — |
+| External | `external1`, `external2` | `23151`, `23152` | cEOS as edge routers |
+| Single-homed hosts | `host1`–`host4` | `24141`–`24144` | One per leaf, on leaf `eth1` |
+| Dual-homed hosts | `mlag-host`, `mlag-host2` | `24149`, `24150` | One LACP `bond0` per leaf pair, on leaf `eth5` |
 
-Management network: there is no `mgmt:` block, so containerlab's
-defaults apply (Docker bridge `clab`, `172.20.20.0/24`, gateway
-`172.20.20.1`) — the file does not force a management network on hosts
-with a custom containerlab/Docker setup. The per-node `mgmt-ipv4`
-values in the table above are a pinned-address example that fits that
-default subnet. Pinned addresses can collide with another lab already
-using them on the shared `clab` network: if a deploy fails on an
-address conflict, change the pins or remove them and let containerlab
-allocate addresses instead (`clab inspect` then reports the assigned
-addresses).
+Management addressing: there is no `mgmt:` block and no active
+`mgmt-ipv4`, so containerlab's defaults apply (Docker bridge `clab`,
+`172.20.20.0/24`, gateway `172.20.20.1`) — the file does not force a
+management network on hosts with a custom containerlab/Docker setup,
+and Docker assigns each node a management address dynamically from
+the shared `clab` network, so there is no fixed address to collide
+with another lab. Use `clab inspect` to see the assigned addresses.
+The topology file contains commented-out `mgmt-ipv4` lines as a
+pinned-address example only; uncomment the whole set together to pin
+addresses, and make sure they fit the management subnet containerlab
+actually uses.
 
 Host behaviour: the topology `exec` brings up `eth1` (MTU 1500) on
 single-homed hosts, or builds the `802.3ad`/`bond0` LACP bond on the
@@ -61,8 +63,8 @@ Lab defaults only — change them before connecting anything untrusted.
 
 | Node type | User | Password | Connect (from the lab host) |
 |---|---|---|---|
-| cEOS switches (`spine*`, `leaf*`, `border*`, `external*`) | `admin` | `admin` | `ssh admin@172.20.20.131` (mgmt network) or `ssh -p 23131 admin@localhost` (published host port) |
-| Alpine hosts (`host*`, `mlag-host*`) | `admin` | `admin` | `ssh admin@172.20.20.141` (mgmt network) or `ssh -p 24141 admin@localhost` (published host port) |
+| cEOS switches (`spine*`, `leaf*`, `border*`, `external*`) | `admin` | `admin` | `ssh -p 23131 admin@localhost` (published host port) or `ssh admin@<mgmt IP>` from `clab inspect` |
+| Alpine hosts (`host*`, `mlag-host*`) | `admin` | `admin` | `ssh -p 24141 admin@localhost` (published host port) or `ssh admin@<mgmt IP>` from `clab inspect` |
 
 cEOS: containerlab creates the `admin` user with password `admin` when
 it deploys a cEOS node. The CLI opens at user privilege; `en` raises
@@ -80,7 +82,9 @@ deploy for the `apk` install; without it, SSH will not come up and
 ## Topology diagram
 
 See [`topology.md`](topology.md) for a Mermaid diagram of all 16 nodes
-and 28 links, with management IPs and interface pairs on every link.
+and 28 links, with published SSH ports and interface pairs on every
+link. Management IPs are assigned dynamically — get them from
+`clab inspect` after deploy.
 
 ## Minimum needed — versions and prerequisites
 
@@ -101,7 +105,8 @@ Intentionally **not** used, unlike the earlier draft of this lab:
   bind mount (the old absolute `/home/<user>/...` bind broke remote
   deploys on any other host).
 - No `startup-config` files, no per-kind image overrides — each node
-  names its own `kind`/`image`/`mgmt-ipv4`.
+  names its own `kind`/`image`, and management addresses are assigned
+  dynamically (no `mgmt-ipv4` pins).
 
 `:latest` trades reproducibility for ubiquity: two deploys a month apart
 may pull different Alpine/cEOS builds. Pin `image:` to a digest/tag if
@@ -169,10 +174,10 @@ clab deploy -t https://github.com/claudia-iwn/arista-dc-vxlan-base --reconfigure
                             # clean redeploy from the remote (wipes saved configs)
 ```
 
-To configure and keep switch state: configure via the EOS CLI (SSH to
-`172.20.20.13x` / published host port, or `docker exec -it
-clab-arista-dc-vxlan-base-leaf1 Cli`), then `clab save` before
-redeploying.
+To configure and keep switch state: configure via the EOS CLI (SSH
+via the published host port, or the mgmt IP from `clab inspect`, or
+`docker exec -it clab-arista-dc-vxlan-base-leaf1 Cli`), then
+`clab save` before redeploying.
 
 ## Adding tools to a host
 
@@ -199,7 +204,7 @@ the topology deliberately leaves `eth1`/`bond0` unaddressed.
 ```
 .
 ├── README.md
-├── topology.md                     # Mermaid diagram with IPs and interfaces
+├── topology.md                     # Mermaid diagram with SSH ports and interfaces
 ├── .gitignore
 └── arista-dc-vxlan-base.clab.yml   # the only topology file (root = remote auto-find)
 ```
@@ -211,7 +216,7 @@ by explicit file URL/path.
 
 ## Status
 
-YAML parsed and structurally checked (node/link/image/IP inventory,
+YAML parsed and structurally checked (node/link/image/port inventory,
 host SSH `exec` and port uniqueness) when this repo was created and
 after the host SSH setup was added. No live deploy was performed —
 Docker was not running on the authoring machine and no cEOS image was

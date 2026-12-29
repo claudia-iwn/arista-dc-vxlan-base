@@ -2,10 +2,12 @@
 
 16 nodes, 28 links. Every link is a `veth` pair at MTU **9214**.
 
-Each node label shows its **management IPv4** (`mgmt-ipv4`) — a
-pinned-address example. There is no `mgmt:` block, so containerlab's
-default management network applies (`172.20.20.0/24`, `eth0`). Switch
-SSH is also published on the host at the port shown. Edge labels give
+No `mgmt-ipv4` is set: there is no `mgmt:` block, so containerlab's
+default management network applies (`172.20.20.0/24`, `eth0`) and
+Docker assigns each node a management address dynamically — use
+`clab inspect` after deploy to see them. The topology file contains
+commented-out `mgmt-ipv4` lines as a pinned-address example only.
+Node labels show the published host SSH port instead. Edge labels give
 the interface pair, e.g. `eth1 – eth3` means `spine1:eth1` ↔
 `leaf1:eth3`.
 
@@ -16,31 +18,31 @@ sets up SSH login as `admin`/`admin` (see README).
 ```mermaid
 flowchart TB
     subgraph spines["Spines"]
-        spine1["spine1<br/>172.20.20.121<br/>SSH :23121"]
-        spine2["spine2<br/>172.20.20.122<br/>SSH :23122"]
+        spine1["spine1<br/>SSH :23121"]
+        spine2["spine2<br/>SSH :23122"]
     end
 
     subgraph leaves["Leaves — MLAG pairs: leaf1 + leaf2, leaf3 + leaf4"]
-        leaf1["leaf1<br/>172.20.20.131<br/>SSH :23131"]
-        leaf2["leaf2<br/>172.20.20.132<br/>SSH :23132"]
-        leaf3["leaf3<br/>172.20.20.133<br/>SSH :23133"]
-        leaf4["leaf4<br/>172.20.20.134<br/>SSH :23134"]
+        leaf1["leaf1<br/>SSH :23131"]
+        leaf2["leaf2<br/>SSH :23132"]
+        leaf3["leaf3<br/>SSH :23133"]
+        leaf4["leaf4<br/>SSH :23134"]
     end
 
     subgraph edge["Border / external"]
-        border1["border1<br/>172.20.20.135<br/>SSH :23135"]
-        border2["border2<br/>172.20.20.136<br/>SSH :23136"]
-        external1["external1<br/>172.20.20.151<br/>SSH :23151"]
-        external2["external2<br/>172.20.20.152<br/>SSH :23152"]
+        border1["border1<br/>SSH :23135"]
+        border2["border2<br/>SSH :23136"]
+        external1["external1<br/>SSH :23151"]
+        external2["external2<br/>SSH :23152"]
     end
 
     subgraph hosts["Hosts (stock Alpine)"]
-        host1["host1<br/>172.20.20.141<br/>SSH :24141"]
-        host2["host2<br/>172.20.20.142<br/>SSH :24142"]
-        host3["host3<br/>172.20.20.143<br/>SSH :24143"]
-        host4["host4<br/>172.20.20.144<br/>SSH :24144"]
-        mlag_host["mlag-host<br/>172.20.20.149<br/>SSH :24149<br/>bond0 (LACP)"]
-        mlag_host2["mlag-host2<br/>172.20.20.150<br/>SSH :24150<br/>bond0 (LACP)"]
+        host1["host1<br/>SSH :24141"]
+        host2["host2<br/>SSH :24142"]
+        host3["host3<br/>SSH :24143"]
+        host4["host4<br/>SSH :24144"]
+        mlag_host["mlag-host<br/>SSH :24149<br/>bond0 (LACP)"]
+        mlag_host2["mlag-host2<br/>SSH :24150<br/>bond0 (LACP)"]
     end
 
     %% Spine <-> leaf uplinks
@@ -90,5 +92,5 @@ flowchart TB
   uplinks, `eth5` = dual-homed host, `eth6`/`eth7` = MLAG peer link.
 - **Spine ports:** `eth1`–`eth4` = leaves, `eth5`/`eth6` = borders.
 - **Border ports:** `eth1`/`eth2` = externals, `eth3`/`eth4` = spines.
-- Host management IPs `.145`–`.148` are unused (removed hosts in an
-  earlier draft).
+- Management IPs are dynamic (no `mgmt-ipv4` pins) — see
+  `clab inspect` after deploy.

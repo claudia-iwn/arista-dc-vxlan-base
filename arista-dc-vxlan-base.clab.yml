@@ -23,13 +23,15 @@
 
 name: arista-dc-vxlan-base
 
-# No top-level `mgmt:` block: containerlab's defaults apply (Docker
-# bridge `clab`, 172.20.20.0/24, gateway 172.20.20.1), so this file
-# does not force a management network on hosts with a custom
-# containerlab/Docker setup. The per-node `mgmt-ipv4` values below are
-# a pinned-address example that fits that default subnet. If you deploy
-# against a non-default management network, change the pins to fit it
-# or remove them and let containerlab allocate addresses instead.
+# No top-level `mgmt:` block and no active `mgmt-ipv4`: containerlab's
+# defaults apply (Docker bridge `clab`, 172.20.20.0/24, gateway
+# 172.20.20.1), so this file does not force a management network on
+# hosts with a custom containerlab/Docker setup, and Docker assigns
+# each node's management address dynamically from the shared `clab`
+# network — no fixed address to collide with another lab. The
+# commented-out `mgmt-ipv4` lines below are a pinned-address example
+# only: uncomment the whole set together to pin addresses, and make
+# sure they fit the management subnet containerlab actually uses.
 
 topology:
   nodes:
@@ -37,13 +39,13 @@ topology:
     spine1:
       kind: ceos
       image: ceos:latest
-      mgmt-ipv4: 172.20.20.121
+      # mgmt-ipv4: 172.20.20.121  # example only — uncomment to pin
       ports:
         - "23121:22"
     spine2:
       kind: ceos
       image: ceos:latest
-      mgmt-ipv4: 172.20.20.122
+      # mgmt-ipv4: 172.20.20.122  # example only — uncomment to pin
       ports:
         - "23122:22"
 
@@ -51,25 +53,25 @@ topology:
     leaf1:
       kind: ceos
       image: ceos:latest
-      mgmt-ipv4: 172.20.20.131
+      # mgmt-ipv4: 172.20.20.131  # example only — uncomment to pin
       ports:
         - "23131:22"
     leaf2:
       kind: ceos
       image: ceos:latest
-      mgmt-ipv4: 172.20.20.132
+      # mgmt-ipv4: 172.20.20.132  # example only — uncomment to pin
       ports:
         - "23132:22"
     leaf3:
       kind: ceos
       image: ceos:latest
-      mgmt-ipv4: 172.20.20.133
+      # mgmt-ipv4: 172.20.20.133  # example only — uncomment to pin
       ports:
         - "23133:22"
     leaf4:
       kind: ceos
       image: ceos:latest
-      mgmt-ipv4: 172.20.20.134
+      # mgmt-ipv4: 172.20.20.134  # example only — uncomment to pin
       ports:
         - "23134:22"
 
@@ -77,25 +79,25 @@ topology:
     border1:
       kind: ceos
       image: ceos:latest
-      mgmt-ipv4: 172.20.20.135
+      # mgmt-ipv4: 172.20.20.135  # example only — uncomment to pin
       ports:
         - "23135:22"
     border2:
       kind: ceos
       image: ceos:latest
-      mgmt-ipv4: 172.20.20.136
+      # mgmt-ipv4: 172.20.20.136  # example only — uncomment to pin
       ports:
         - "23136:22"
     external1:
       kind: ceos
       image: ceos:latest
-      mgmt-ipv4: 172.20.20.151
+      # mgmt-ipv4: 172.20.20.151  # example only — uncomment to pin
       ports:
         - "23151:22"
     external2:
       kind: ceos
       image: ceos:latest
-      mgmt-ipv4: 172.20.20.152
+      # mgmt-ipv4: 172.20.20.152  # example only — uncomment to pin
       ports:
         - "23152:22"
 
@@ -108,7 +110,7 @@ topology:
       kind: linux
       image: alpine:latest
       cmd: sleep infinity
-      mgmt-ipv4: 172.20.20.141
+      # mgmt-ipv4: 172.20.20.141  # example only — uncomment to pin
       ports:
         - "24141:22"
       exec:
@@ -127,7 +129,7 @@ topology:
       kind: linux
       image: alpine:latest
       cmd: sleep infinity
-      mgmt-ipv4: 172.20.20.142
+      # mgmt-ipv4: 172.20.20.142  # example only — uncomment to pin
       ports:
         - "24142:22"
       exec:
@@ -146,7 +148,7 @@ topology:
       kind: linux
       image: alpine:latest
       cmd: sleep infinity
-      mgmt-ipv4: 172.20.20.143
+      # mgmt-ipv4: 172.20.20.143  # example only — uncomment to pin
       ports:
         - "24143:22"
       exec:
@@ -165,7 +167,7 @@ topology:
       kind: linux
       image: alpine:latest
       cmd: sleep infinity
-      mgmt-ipv4: 172.20.20.144
+      # mgmt-ipv4: 172.20.20.144  # example only — uncomment to pin
       ports:
         - "24144:22"
       exec:
@@ -188,7 +190,7 @@ topology:
       kind: linux
       image: alpine:latest
       cmd: sleep infinity
-      mgmt-ipv4: 172.20.20.149
+      # mgmt-ipv4: 172.20.20.149  # example only — uncomment to pin
       ports:
         - "24149:22"
       exec:
@@ -216,7 +218,7 @@ topology:
       kind: linux
       image: alpine:latest
       cmd: sleep infinity
-      mgmt-ipv4: 172.20.20.150
+      # mgmt-ipv4: 172.20.20.150  # example only — uncomment to pin
       ports:
         - "24150:22"
       exec:
