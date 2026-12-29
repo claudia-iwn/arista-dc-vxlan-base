@@ -35,7 +35,12 @@ interface Ethernet1
    no switchport
    mtu 9214
    ip address 10.1.1.0/31
-   ip ospf 1 area 0.0.0.0
+   ip ospf area 0.0.0.0
+   ip ospf network point-to-point
+!
+interface Loopback0
+   ip address 10.0.0.1/32
+   ip ospf area 0.0.0.0
 !
 router ospf 1
    router-id 10.0.0.1
@@ -43,6 +48,8 @@ router ospf 1
    no passive-interface Ethernet1
    maximum-paths 2
 ```
+
+The interface line is `ip ospf area 0.0.0.0` with no process number. EOS supports one OSPF instance, and `ip ospf 1 area ...` is rejected silently if the config output is not checked. Loopbacks get the same `ip ospf area` line and stay passive via `passive-interface default`, so their `/32`s are advertised without forming adjacencies.
 
 
 Diagram (underlay only). MLAG peer links and host links carry no underlay protocol and are omitted.
@@ -237,7 +244,7 @@ flowchart TB
 
 ## Validation plan (per scenario)
 
-A dedicated test/validation script per variant is planned. The build script comes first. Planned checks, in order:
+A dedicated test/validation script per variant is planned. The build script comes first. The build script already does per-device local checks with `--verify` (default on): every `ip ospf area` interface must appear in `show ip ospf interface brief`, and the BGP process plus its neighbours must appear in `show bgp summary`. Those checks catch a rejected config line immediately. They cannot check adjacencies, because a device applied before its peers legitimately has none yet. Planned checks, in order:
 
 1. **Discovery:** `clab inspect --name arista-dc-vxlan-base` shows all 16 nodes `running` with management IPs.
 2. **Adjacencies.** Every switch reports its expected neighbours.

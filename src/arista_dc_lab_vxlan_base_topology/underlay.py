@@ -34,18 +34,23 @@ Usage (from the repo root, after `uv sync`):
     uv run underlay --mode ospf              # guided, confirm per device
     uv run underlay --mode ebgp --yes        # apply everything, no prompts
 
-Validation is a separate, planned step (see underlay-options.md):
-OSPF adjacency via `show ip ospf neighbor`; eBGP adjacency via
-`show bgp summary`, with reachability proven by pinging peer
-Loopback0/1 addresses (there are no link IPs to ping in
-ebgp-unnumbered mode).
+`--verify` (default on) asserts the local state right after each
+apply: every `ip ospf area` interface appears in
+`show ip ospf interface brief`, and the BGP process plus its
+neighbours appear in `show bgp summary`. It fails the device if not.
+Full adjacency, route and ECMP checks are a post-build validation
+pass (see underlay-options.md): they cannot be asserted per device,
+since a device applied before its peers legitimately has no
+adjacencies yet.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import re
 import subprocess
+import time
 from pathlib import Path
 from typing import Any
 
@@ -193,12 +198,25 @@ def build_switch_config(
     if mode == "ospf":
         cfg = plan["underlay"]["ospf"]
         process, area, plen = cfg["process"], cfg["area"], cfg["prefix_length"]
+        # Loopbacks join the area (passive via passive-interface default
+        # below) so their /32s are advertised; without an `ip ospf area`
+        # line they stay out of OSPF entirely.
+        lines.append("interface Loopback0")
+        lines.append(f"   ip ospf area {area}")
+        narration.append(f"Loopback0 in OSPF area {area} (passive, advertised)")
+        if l1:
+            lines.append("interface Loopback1")
+            lines.append(f"   ip ospf area {area}")
+            narration.append(f"Loopback1 in OSPF area {area} (passive, advertised)")
         for nb in neighbours:
             lines.append(f"interface {nb['interface']}")
             lines.append("   no switchport")
             lines.append(f"   mtu {mtu}")
             lines.append(f"   ip address {nb['p2p_ip']}/{plen}")
-            lines.append(f"   ip ospf {process} area {area}")
+            # EOS 4.37: `ip ospf area <id>` takes no process number
+            # (single OSPF instance). `ip ospf 1 area ...` is rejected.
+            lines.append(f"   ip ospf area {area}")
+            lines.append("   ip ospf network point-to-point")
             narration.append(
                 f"{nb['interface']} -> {nb['peer']}: {nb['p2p_ip']}/{plen}, "
                 f"OSPF process {process} area {area}"
@@ -325,16 +343,99 @@ def apply_switch(
             raise RuntimeError(
                 f"Failed to enter privileged EXEC mode on {node} (no # prompt after enable)."
             )
-        conn.send_config_set(lines)
+        config_output = conn.send_config_set(lines)
+        # send_config_set does not raise on rejected lines; surface EOS
+        # `% Invalid input` style errors instead of leaving a half-applied
+        # device looking like a success.
+        bad = [
+            line.strip()
+            for line in config_output.splitlines()
+            if line.strip().startswith("%")
+            or "Invalid input" in line
+            or "Incomplete command" in line
+        ]
+        if bad:
+            raise RuntimeError(
+                f"EOS rejected config on {node}: {'; '.join(bad)}"
+            )
         if save:
             conn.send_command("write memory")
         if not verify:
             return ""
         if mode == "ospf":
-            return conn.send_command("show ip ospf neighbor")
-        return conn.send_command("show bgp summary")
+            return _verify_ospf(conn, node, lines)
+        return _verify_bgp(conn, node, lines)
     finally:
         conn.disconnect()
+
+
+def _ospf_bound_interfaces(lines: list[str]) -> list[str]:
+    """Interfaces given an `ip ospf area` line in the generated config."""
+    bound: list[str] = []
+    current = ""
+    for line in lines:
+        if line.startswith("interface "):
+            current = line.split(None, 1)[1].strip()
+        elif current and line.strip().startswith("ip ospf area") and current not in bound:
+            bound.append(current)
+    return bound
+
+
+def _verify_ospf(conn: Any, node: str, lines: list[str]) -> str:
+    """Assert every OSPF-bound interface shows up in `show ip ospf interface`.
+
+    Local binding only: a device applied before its peers legitimately
+    has no FULL neighbours yet, so adjacency and routes are checked by
+    the post-build validation, not here. A missing interface here means
+    the `ip ospf area` line was rejected or never applied.
+    """
+    expected = _ospf_bound_interfaces(lines)
+    brief = ""
+    for attempt in range(3):
+        brief = conn.send_command("show ip ospf interface brief")
+        present = {
+            row.split()[0].lower()
+            for row in brief.splitlines()
+            if row.split() and not row.split()[0].lower().startswith("interface")
+        }
+        missing = [i for i in expected if i.lower() not in present]
+        if not missing:
+            break
+        if attempt < 2:
+            time.sleep(2)
+    else:
+        raise RuntimeError(
+            f"OSPF verify failed on {node}: interfaces not bound in "
+            f"`show ip ospf interface brief`: {', '.join(missing)} "
+            f"(expected: {', '.join(expected)}). "
+            f"`ip ospf area` lines were not applied."
+        )
+    return conn.send_command("show ip ospf neighbor")
+
+
+def _verify_bgp(conn: Any, node: str, lines: list[str]) -> str:
+    """Assert the BGP process is up with its router-id and neighbours listed.
+
+    Local only: neighbours are listed (Idle/Active) before they reach
+    Established, which depends on peers being configured first.
+    """
+    summary = conn.send_command("show bgp summary")
+    if "BGP router identifier" not in summary or "local AS number" not in summary:
+        raise RuntimeError(
+            f"BGP verify failed on {node}: no BGP process in `show bgp summary`."
+        )
+    expected_ips = [
+        m.group(1)
+        for line in lines
+        if (m := re.match(r"\s*neighbor (\d+\.\d+\.\d+\.\d+) remote-as", line))
+    ]
+    missing = [ip for ip in expected_ips if ip not in summary]
+    if missing:
+        raise RuntimeError(
+            f"BGP verify failed on {node}: neighbours missing from "
+            f"`show bgp summary`: {', '.join(missing)}."
+        )
+    return summary
 
 
 def apply_host(node: str, mgmt_ip: str, ip: str) -> str:
@@ -375,7 +476,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                         help="Also set reserved host Loopback0 addresses on lo. "
                              "Off by default. Reserved for future VXLAN host-to-host use.")
     parser.add_argument("--verify", action=argparse.BooleanOptionalAction, default=True,
-                        help="Run show commands after applying each node (default: on).")
+                        help="After each node, assert local state (OSPF interfaces bound "
+                             "/ BGP process and neighbours present) and fail the node "
+                             "if not (default: on). Use --no-verify to skip.")
     parser.add_argument("--save", action=argparse.BooleanOptionalAction, default=True,
                         help="Save to startup-config with `write memory` after applying "
                              "each switch (default: on). --no-save leaves the config "
