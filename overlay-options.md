@@ -2,6 +2,32 @@
 
 Design only. No overlay build script yet. This document records the decisions the overlay phase will implement on top of any underlay variant ([underlay-options.md](underlay-options.md)). Numbering comes from [`addressing-plan.yml`](addressing-plan.yml) and [addressing-and-numbering-plan.md](addressing-and-numbering-plan.md).
 
+## Phase 1 (current build): L2-only VXLAN, flood and learn
+
+**Scope (decided).** One tenant (`tenant-a`) and its three VLANs (101–103 → VNI 10101–10103), **L2 only — no routing** (no SVI, no L3VNI, no VRF). Hosts are addressed statically inside `192.168.10x.0/24`. MAC learning is flood-and-learn (data-plane). This is a strict subset of the [recommended design](#recommended-design-vxlanevpn-leaf-as-vtep-and-gateway) below; the EVPN control plane, L3VNI and the second tenant arrive in later phases. Underlay is the eBGP `/31` variant (`underlay --mode ebgp`), built and validated first — the repo rule is not to configure the overlay on an unvalidated underlay.
+
+**BUM options — we will likely build all three, starting with 1.** The three models for how BUM traffic is distributed and how MACs are learned. All three keep the same encapsulation and the same VLAN/VNI numbering; they differ only in the replication mechanism and the learning source:
+
+| # | Option | BUM path | MAC learning | Underlay impact | Phase |
+|---|---|---|---|---|---|
+| 1 | **Static HER flood list** (ingress replication) | Ingress leaf replicates BUM as unicast to the other three VTEPs (`vxlan flood vtep`) | Data-plane (flood-and-learn) | None — the eBGP `/31` underlay already gives VTEP reachability | **Phase 1 (start here)** |
+| 2 | **Multicast underlay** (PIM-SM + RP) | Per-VNI multicast group; VTEPs join via IGMP; underlay PIM-SM delivers | Data-plane (flood-and-learn) | New: PIM SM + an RP on the underlay links | Phase 2 (likely) |
+| 3 | **EVPN control plane** (Type-2 / Type-3) | Same HER data plane, but the flood list comes from Type-3 IMET routes and MACs from Type-2 routes | Control-plane (MP-BGP) | None beyond the underlay | Final design (section below) |
+
+Notes:
+
+- **Head-end replication is required for VXLAN over MLAG** (Arista EOS 4.37 docs), so option 1's data plane is the foundation regardless of which BUM option ends up running. Option 3 keeps the same HER data plane and only replaces the static flood lists and flood-learned MACs with control-plane ones — it is an evolution of option 1, not a different data plane.
+- Option 2 is additive, not a replacement: it layers on top of option 1's VLAN/VNI/flood-list work. One community lab reports the multicast data plane unsupported on **vEOS-lab**; cEOS may differ, so verify on this build before relying on it.
+- Phase 1 uses static `vxlan flood vtep` lists (deterministic). EOS 4.37 also offers `vxlan flood vtep learned data-plane`; not used in phase 1.
+
+**Phase 1 decisions.**
+
+- **BUM:** option 1, static HER. Each leaf's flood list for every VNI is the other three leaves' Loopback1 (`10.0.1.11`–`.14`). All four leaves carry all three VLANs, so the list is uniform and no per-leaf scoping is needed.
+- **MLAG:** in phase 1, on leaf1+leaf2 and leaf3+leaf4 (peer-link Ethernet6/7, management-based keepalive). Management IPs are dynamic, so the peer keepalive address is discovered at run time with `clab inspect`, same as `underlay.py` does.
+- **Host → VLAN mapping (spread):** host1→101, host2→102, host3→103, host4→101; mlag-host→102, mlag-host2→103. That gives VLAN 101 a pure cross-leaf test (leaf1↔leaf4, no MLAG) and VLANs 102/103 an MLAG+VXLAN test. Adjust as needed; the numbering itself stays in `addressing-plan.yml`.
+- **Host addressing:** static, starting at `.10` in each `192.168.10x.0/24`.
+- **First tests:** same-VLAN cross-leaf ping (host1↔host4 on VLAN 101, traversing VXLAN via the spines), a negative cross-VLAN check (host1↔host2 must not bridge — no routing yet), and MLAG bond behaviour for the dual-homed hosts.
+
 ## Recommended design: VXLAN/EVPN, leaf as VTEP and gateway
 
 - **Leaves are VTEPs.** Each leaf's Loopback1 (`10.0.1.11`–`.14`) is the VXLAN source IP. Spines and borders forward underlay traffic only. No VXLAN endpoint, no tenant state. This keeps the overlay state proportional to leaf count, which is the standard leaf-spine pattern.
