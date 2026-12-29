@@ -246,31 +246,31 @@ flowchart TB
 
 The build script already does per-device local checks with `--verify` (default on): every `ip ospf area` interface must appear in `show ip ospf interface brief`, and the BGP process plus its neighbours must appear in `show bgp summary`. Those checks catch a rejected config line immediately. They cannot check adjacencies, because a device applied before its peers legitimately has none yet.
 
-**OSPF validation is built** in `src/arista_dc_lab_vxlan_base_topology/validate.py`, exposed as the `validate` command:
+**Validation is built** in `src/arista_dc_lab_vxlan_base_topology/validate.py`, exposed as the `validate` command:
 
 ```bash
-uv run validate --mode ospf
+uv run validate --mode ospf              # built OSPF underlay
+uv run validate --mode ebgp              # built eBGP /31 underlay
 ```
 
 It checks, in order:
 
 1. **Discovery:** `clab inspect` shows all 16 nodes with management IPs (and `running`, when the state field is reported).
-2. **OSPF interface binding:** every loopback and link interface appears in `show ip ospf interface brief`.
-3. **Adjacencies:** every switch reports all expected neighbours as `FULL`, on the expected interface and `/31` address.
+2. **Process/binding:** OSPF, every loopback and link interface appears in `show ip ospf interface brief`. eBGP, router-id and local AS number in `show bgp summary` match the plan.
+3. **Adjacencies:** OSPF, every switch reports all expected neighbours as `FULL`, on the expected interface and `/31` address. eBGP, every `/31` neighbour is `Established` at the expected remote AS.
 4. **Loopback reachability:** from every switch, ping every other switch's Loopback0 and Loopback1. Loopbacks are the only stable addresses, so this is the reachability proof.
 5. **ECMP:** from `border1`, `show ip route 10.0.0.11` shows two next hops, one via each spine.
 6. **Direct `/31` ping:** `10.1.1.1` from `spine1` (leaf1's address on the spine1-leaf1 link).
 7. **MTU:** `show interface EthernetX` shows IP MTU 9214 on every underlay link interface.
-8. **OSPF database consistency:** every switch reports the same LSA set, with one Router LSA per switch.
+8. **Mode-specific state:** OSPF, every switch reports the same LSA set, with one Router LSA per switch. eBGP, the switch's own Loopback0 and Loopback1 `/32`s are present in `show ip bgp` (the `network` statements). eBGP has no link-state database, so loopback reachability is what proves the `/32` advertisements propagate.
 
 `validate` exits non-zero on any failure and reports PASS/FAIL per check. Use `--only <node,...>` to validate a subset and `--fail-fast` to stop at the first failed node. Hosts are not checked: host Loopback0 addresses live on Linux `lo` only and are not reachable from the fabric.
 
-**Still planned for the eBGP variants:**
+**Still planned for eBGP unnumbered:**
 
-- **Adjacencies:** all `Established`. Unnumbered: in the `UNDERLAY` peer group. `/31`: neighbours by peer IPv4 address.
+- **Adjacencies:** all `Established` in the `UNDERLAY` peer group over IPv6 link-locals.
 - **ECMP:** same `border1` to `10.0.0.11` two-next-hop check.
-- **eBGP /31:** also ping across a `/31` link directly (e.g. `10.1.1.1` from spine1).
-- **eBGP unnumbered:** there are **no link IPv4 addresses to ping**. Ping the peer's Loopback0 and confirm the route's next hop is an IPv6 link-local (`fe80::…%EthernetX`) in `show ip route` / `show bgp ipv4 unicast`. Confirm IPv6 adjacency with `show ipv6 neighbors` on the link interface and that RA-based discovery found the peer (`show ipv6 nd ra interfaces`). Negative check: `show ip interface brief` shows no IPv4 address on any underlay link interface, only loopbacks.
+- **Unnumbered links:** there are **no link IPv4 addresses to ping**. Ping the peer's Loopback0 and confirm the route's next hop is an IPv6 link-local (`fe80::…%EthernetX`) in `show ip route` / `show bgp ipv4 unicast`. Confirm IPv6 adjacency with `show ipv6 neighbors` on the link interface and that RA-based discovery found the peer (`show ipv6 nd ra interfaces`). Negative check: `show ip interface brief` shows no IPv4 address on any underlay link interface, only loopbacks.
 - **Host check (only with `--configure-hosts`):** from each host itself, ping its own `lo` Loopback0 (`10.0.0.33` to `.38`) and confirm with `ip -o addr show dev lo`.
 
 Persist a validated build with `clab save` before destroying or reconfiguring.

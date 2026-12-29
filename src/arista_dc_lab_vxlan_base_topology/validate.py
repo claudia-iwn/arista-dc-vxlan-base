@@ -5,17 +5,21 @@ configured, so it can assert things the per-device `--verify` in
 `underlay.py` cannot: adjacencies, loopback reachability, ECMP, and
 OSPF database consistency.
 
-Currently OSPF only (`--mode ospf`). The eBGP and eBGP-unnumbered
-variants follow the same shape: adjacency state, loopback reachability,
-ECMP, MTU, plus variant-specific link checks.
+Currently OSPF (`--mode ospf`) and eBGP over /31 (`--mode ebgp`).
+The eBGP-unnumbered variant follows the same shape: adjacency state,
+loopback reachability, ECMP, MTU, plus variant-specific link checks.
 
 Checks, in order:
 
 1. Discovery: all 16 nodes present in `clab inspect` with management
    IPs (and `running`, when the state field is reported).
-2. OSPF interface binding: every loopback and link interface appears
-   in `show ip ospf interface brief`.
-3. OSPF adjacencies: every expected neighbour is `FULL`.
+2. Process/binding:
+   - OSPF: every loopback and link interface appears in
+     `show ip ospf interface brief`.
+   - eBGP: router-id and local AS number in `show bgp summary`
+     match the plan.
+3. Adjacencies: every expected neighbour is `FULL` (OSPF) or
+   `Established` (eBGP), with the expected peer AS in the eBGP case.
 4. Loopback reachability: from every switch, ping every other
    switch's Loopback0 and Loopback1.
 5. ECMP: from `border1`, `show ip route 10.0.0.11` has two next hops,
@@ -23,8 +27,13 @@ Checks, in order:
 6. Direct `/31` ping: `10.1.1.1` from `spine1` (leaf1's address on
    the spine1-leaf1 link).
 7. MTU: IP MTU 9214 on every underlay link interface.
-8. OSPF database consistency: every switch reports the same LSA set,
-   with one Router LSA per switch.
+8. Mode-specific state:
+   - OSPF: database consistency, every switch reports the same LSA
+     set, with one Router LSA per switch.
+   - eBGP: the switch's own Loopback0 and Loopback1 /32s are
+     present in `show ip bgp` (the `network` statements). eBGP has
+     no link-state database; loopback reachability proves the /32
+     advertisements propagate.
 
 Hosts are not checked: host Loopback0 addresses live on Linux `lo`
 only and are not reachable from the fabric.
@@ -32,6 +41,7 @@ only and are not reachable from the fabric.
 Usage (from the repo root, after `uv sync`):
 
     uv run validate --mode ospf
+    uv run validate --mode ebgp
 """
 
 from __future__ import annotations
@@ -66,6 +76,20 @@ MODE_SUMMARIES: dict[str, str] = {
         "static HER, HER with EVPN, or VXLAN for one tenant, multiple tenants, or no "
         "tenant separation, where a no-tenant build drops tenant boundaries and "
         "per-tenant L3VNIs, putting all VLANs in one shared routing domain with one shared L3VNI and one common route target, so any VLAN can route to any other and there is no tenant isolation."
+    ),
+    "ebgp": (
+        "eBGP over /31 links is validated end to end, with every neighbour "
+        "Established at the expected remote AS, every loopback reachable "
+        "from every switch, ECMP across both spines, IP MTU 9214 on every "
+        "link, and the switch's own loopback /32s present in the BGP table. "
+        "The fabric is therefore a working transport for an overlay, but it "
+        "still has no VXLAN, EVPN, MLAG, or tenant addressing. The next "
+        "build step can be static HER, HER with EVPN, or VXLAN for one "
+        "tenant, multiple tenants, or no tenant separation, where a "
+        "no-tenant build drops tenant boundaries and per-tenant L3VNIs, "
+        "putting all VLANs in one shared routing domain with one shared "
+        "L3VNI and one common route target, so any VLAN can route to any "
+        "other and there is no tenant isolation."
     ),
 }
 
@@ -129,6 +153,41 @@ def parse_ospf_neighbors(text: str) -> dict[str, dict[str, str]]:
         m.group(1): {"state": m.group(2), "address": m.group(3), "interface": m.group(4)}
         for m in _NEIGHBOUR_ROW.finditer(text)
     }
+
+
+def parse_bgp_summary(
+    text: str,
+) -> tuple[str | None, int | None, dict[str, dict[str, str]]]:
+    """Parse `show bgp summary`.
+
+    Returns (router-id, local AS, {neighbour IP: {as, state}}). A session
+    is `Established` when the State/PfxRcd column is a prefix count or
+    the literal `Established`; other states (`Idle`, `Connect`, ...)
+    are reported as-is. Rows are tokenised, so extra or missing middle
+    columns do not break the parse.
+    """
+    header = re.search(
+        r"BGP router identifier\s+(\d+\.\d+\.\d+\.\d+),\s*local AS number\s+(\d+)",
+        text,
+    )
+    router_id = header.group(1) if header else None
+    local_as = int(header.group(2)) if header else None
+    neighbours: dict[str, dict[str, str]] = {}
+    ip = re.compile(r"^\d+\.\d+\.\d+\.\d+$")
+    for line in text.splitlines():
+        tokens = line.split()
+        if len(tokens) < 10 or not ip.match(tokens[0]) or tokens[1] not in ("4", "6"):
+            continue
+        if not tokens[2].isdigit():
+            continue
+        neighbours[tokens[0]] = {"as": tokens[2], "state": tokens[-1]}
+    return router_id, local_as, neighbours
+
+
+def bgp_established(observed: dict[str, dict[str, str]], address: str) -> bool:
+    """True when `address` appears in `show bgp summary` as Established."""
+    row = observed.get(address)
+    return row is not None and (row["state"] == "Established" or row["state"].isdigit())
 
 
 def _iface_equal(expected: str, observed: str) -> bool:
@@ -284,6 +343,74 @@ def check_adjacencies(
     return True, f"{len(expected)} neighbour(s) FULL"
 
 
+def check_bgp_process(
+    conn: Any, plan: dict[str, Any], node: str
+) -> tuple[bool, str]:
+    """Router-id and local AS in `show bgp summary` match the plan."""
+    router_id, local_as, _neighbours = parse_bgp_summary(
+        conn.send_command("show bgp summary")
+    )
+    problems = []
+    if router_id != plan["loopback0"][node]:
+        problems.append(f"router-id {router_id}, expected {plan['loopback0'][node]}")
+    if local_as != plan["asns"][node]:
+        problems.append(f"local AS {local_as}, expected {plan['asns'][node]}")
+    if problems:
+        return False, "; ".join(problems)
+    return True, f"router-id {router_id}, AS {local_as}"
+
+
+def check_bgp_adjacencies(
+    conn: Any, plan: dict[str, Any], node: str, attempts: int = 3
+) -> tuple[bool, str]:
+    """Every expected /31 neighbour is Established at the expected AS."""
+    expected = neighbours_by_node(plan).get(node, [])
+    problems: list[str] = []
+    for attempt in range(attempts):
+        _router_id, _local_as, observed = parse_bgp_summary(
+            conn.send_command("show bgp summary")
+        )
+        problems = []
+        for nb in expected:
+            address = nb.get("peer_p2p_ip")
+            if not address:
+                problems.append(f"{nb['peer']} has no /31 address in plan")
+                continue
+            got = observed.get(address)
+            if got is None:
+                problems.append(f"{address} ({nb['peer']}) absent")
+            elif not bgp_established(observed, address):
+                problems.append(f"{address} ({nb['peer']}) is {got['state']}, not Established")
+            elif got["as"] != str(plan["asns"][nb["peer"]]):
+                problems.append(
+                    f"{address} ({nb['peer']}) AS {got['as']}, "
+                    f"expected {plan['asns'][nb['peer']]}"
+                )
+        if not problems:
+            break
+        if attempt < attempts - 1:
+            time.sleep(2)
+    if problems:
+        return False, "; ".join(problems)
+    return True, f"{len(expected)} neighbour(s) Established"
+
+
+def check_bgp_advertisements(
+    conn: Any, plan: dict[str, Any], node: str
+) -> tuple[bool, str]:
+    """The switch's own Loopback0/Loopback1 /32s are present in BGP."""
+    loopbacks = [plan["loopback0"][node]]
+    if node in plan.get("loopback1", {}):
+        loopbacks.append(plan["loopback1"][node])
+    missing = [
+        ip for ip in loopbacks
+        if "BGP routing table entry for" not in conn.send_command(f"show ip bgp {ip}/32")
+    ]
+    if missing:
+        return False, f"not in BGP table: {', '.join(missing)}"
+    return True, f"own loopback /32s advertised: {', '.join(loopbacks)}"
+
+
 def check_loopback_reachability(
     conn: Any, plan: dict[str, Any], node: str
 ) -> tuple[bool, str]:
@@ -334,35 +461,45 @@ def check_mtu(conn: Any, plan: dict[str, Any], node: str) -> tuple[bool, str]:
 
 
 def check_node(
-    conn: Any, plan: dict[str, Any], node: str
-) -> tuple[list[tuple[str, bool, str]], set[tuple[str, str, str]]]:
-    """Run the per-node OSPF checks; also return this node's LSA set."""
-    checks: list[tuple[str, bool, str]] = []
+    conn: Any, plan: dict[str, Any], node: str, mode: str
+) -> tuple[list[tuple[str, bool, str]], set[tuple[str, str, str]] | None]:
+    """Run the per-node checks for `mode`.
 
-    brief = conn.send_command("show ip ospf interface brief")
-    missing = missing_bound_interfaces(expected_bound_interfaces(plan, node), brief)
-    checks.append((
-        "OSPF interface binding",
-        not missing,
-        f"missing: {', '.join(missing)}" if missing else "all interfaces bound",
-    ))
-    checks.append(("OSPF adjacencies", *check_adjacencies(conn, plan, node)))
+    Returns (checks, LSA set). The LSA set is only collected for OSPF;
+    eBGP has no link-state database, so it returns None.
+    """
+    checks: list[tuple[str, bool, str]] = []
+    if mode == "ospf":
+        brief = conn.send_command("show ip ospf interface brief")
+        missing = missing_bound_interfaces(expected_bound_interfaces(plan, node), brief)
+        checks.append((
+            "OSPF interface binding",
+            not missing,
+            f"missing: {', '.join(missing)}" if missing else "all interfaces bound",
+        ))
+        checks.append(("OSPF adjacencies", *check_adjacencies(conn, plan, node)))
+    else:  # mode == "ebgp"
+        checks.append(("BGP process", *check_bgp_process(conn, plan, node)))
+        checks.append(("BGP adjacencies", *check_bgp_adjacencies(conn, plan, node)))
+        checks.append(("BGP advertisements", *check_bgp_advertisements(conn, plan, node)))
     checks.append(("Loopback reachability", *check_loopback_reachability(conn, plan, node)))
     if node == "border1":
         checks.append(("ECMP to leaf1", *check_ecmp(conn, plan, "border1", "leaf1")))
     if node == "spine1":
         checks.append(("Direct /31 ping to leaf1", *check_direct_p2p(conn, plan, "spine1", "leaf1")))
     checks.append(("Link MTU", *check_mtu(conn, plan, node)))
-    return checks, parse_ospf_database(conn.send_command("show ip ospf database"))
+    if mode == "ospf":
+        return checks, parse_ospf_database(conn.send_command("show ip ospf database"))
+    return checks, None
 
 
 # --------------------------------------------------------------------- main
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Validate a built underlay (OSPF only for now)."
+        description="Validate a built underlay (OSPF and eBGP /31)."
     )
-    parser.add_argument("--mode", required=True, choices=["ospf"],
+    parser.add_argument("--mode", required=True, choices=["ospf", "ebgp"],
                         help="Underlay variant to validate.")
     parser.add_argument("--plan", default=None, help="Path to addressing-plan.yml.")
     parser.add_argument("--lab", default="arista-dc-vxlan-base", help="Containerlab lab name.")
@@ -412,8 +549,9 @@ def main(argv: list[str] | None = None) -> int:
             conn.enable()
             if not conn.check_enable_mode():
                 raise RuntimeError("Failed to enter privileged EXEC mode (no # prompt after enable).")
-            checks, database = check_node(conn, plan, node)
-            databases[node] = database
+            checks, database = check_node(conn, plan, node, args.mode)
+            if database is not None:
+                databases[node] = database
         except Exception as exc:
             failures.append(node)
             print(f"  FAIL connection/checks: {exc}")
@@ -433,7 +571,7 @@ def main(argv: list[str] | None = None) -> int:
             stopped_early = True
             break
 
-    if not stopped_early and databases:
+    if args.mode == "ospf" and not stopped_early and databases:
         print("\n--- OSPF database consistency ---")
         _check_databases(databases, switches, plan, failures)
 
