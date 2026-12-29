@@ -1,0 +1,420 @@
+"""Post-build validation for the arista-dc-vxlan-base underlay.
+
+This runs after `underlay` has built a variant and every device is
+configured, so it can assert things the per-device `--verify` in
+`underlay.py` cannot: adjacencies, loopback reachability, ECMP, and
+OSPF database consistency.
+
+Currently OSPF only (`--mode ospf`). The eBGP and eBGP-unnumbered
+variants follow the same shape: adjacency state, loopback reachability,
+ECMP, MTU, plus variant-specific link checks.
+
+Checks, in order:
+
+1. Discovery: all 16 nodes present in `clab inspect` with management
+   IPs (and `running`, when the state field is reported).
+2. OSPF interface binding: every loopback and link interface appears
+   in `show ip ospf interface brief`.
+3. OSPF adjacencies: every expected neighbour is `FULL`.
+4. Loopback reachability: from every switch, ping every other
+   switch's Loopback0 and Loopback1.
+5. ECMP: from `border1`, `show ip route 10.0.0.11` has two next hops,
+   one via each spine.
+6. Direct `/31` ping: `10.1.1.1` from `spine1` (leaf1's address on
+   the spine1-leaf1 link).
+7. MTU: IP MTU 9214 on every underlay link interface.
+8. OSPF database consistency: every switch reports the same LSA set,
+   with one Router LSA per switch.
+
+Hosts are not checked: host Loopback0 addresses live on Linux `lo`
+only and are not reachable from the fabric.
+
+Usage (from the repo root, after `uv sync`):
+
+    uv run validate --mode ospf
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import subprocess
+import time
+from typing import Any
+
+from .underlay import (
+    _connect,
+    _flatten_inspect,
+    _iface_alias,
+    find_plan,
+    host_nodes,
+    load_plan,
+    neighbours_by_node,
+    switch_nodes,
+)
+
+
+# --------------------------------------------------------------- discovery
+
+def _discover(lab: str) -> tuple[dict[str, str], dict[str, str]]:
+    """Return ({node: mgmt IPv4}, {node: state}) via `clab inspect`.
+
+    Falls back to `--all` like `underlay.discover_mgmt_ips`. The state
+    mapping is empty when the inspect output carries no state field;
+    callers must not fail on missing state, only on missing IPs.
+    """
+
+    def run(args: list[str]) -> list[dict[str, Any]] | None:
+        try:
+            proc = subprocess.run(args, capture_output=True, text=True, check=False)
+        except FileNotFoundError:
+            raise SystemExit("`clab` not found on PATH. Install containerlab first.")
+        if proc.returncode != 0 or not proc.stdout.strip():
+            return None
+        try:
+            return _flatten_inspect(json.loads(proc.stdout))
+        except json.JSONDecodeError:
+            return None
+
+    entries = run(["clab", "inspect", "--name", lab, "--format", "json"])
+    if entries is None:
+        entries = run(["clab", "inspect", "--all", "--format", "json"])
+        if entries is None:
+            raise SystemExit(f"clab inspect failed for lab {lab!r} (is the lab deployed?)")
+    prefix = f"clab-{lab}-"
+    mgmt: dict[str, str] = {}
+    states: dict[str, str] = {}
+    for entry in entries:
+        container = entry.get("name", "")
+        address = entry.get("ipv4_address", "")
+        if not container.startswith(prefix) or not address:
+            continue
+        node = container[len(prefix):]
+        mgmt[node] = address.split("/")[0]
+        if entry.get("state"):
+            states[node] = str(entry["state"])
+    if not mgmt:
+        raise SystemExit(f"No nodes found for lab {lab!r} via clab inspect.")
+    return mgmt, states
+
+
+# ---------------------------------------------------------------- parsers
+
+_NEIGHBOUR_ROW = re.compile(
+    r"^\s*(\d+\.\d+\.\d+\.\d+)\s+\d+\s+\S+\s+\d+\s+(\S+)\s+\S+\s+"
+    r"(\d+\.\d+\.\d+\.\d+)\s+(\S+)\s*$",
+    re.MULTILINE,
+)
+
+
+def parse_ospf_neighbors(text: str) -> dict[str, dict[str, str]]:
+    """Parse `show ip ospf neighbor` into {router-id: state/address/interface}."""
+    return {
+        m.group(1): {"state": m.group(2), "address": m.group(3), "interface": m.group(4)}
+        for m in _NEIGHBOUR_ROW.finditer(text)
+    }
+
+
+def _iface_equal(expected: str, observed: str) -> bool:
+    return expected.lower() == observed.lower() or _iface_alias(expected) == observed.lower()
+
+
+def missing_bound_interfaces(expected: list[str], brief: str) -> list[str]:
+    """Expected interfaces absent from `show ip ospf interface brief`.
+
+    Accepts full names (Ethernet1) and abbreviations (Et1, Lo0).
+    """
+    tokens = {
+        token.lower()
+        for row in brief.splitlines()
+        for token in row.split()
+    }
+    return [
+        iface for iface in expected
+        if iface.lower() not in tokens and _iface_alias(iface) not in tokens
+    ]
+
+
+def parse_ip_mtu(text: str) -> int | None:
+    """IP MTU from `show interface EthernetX`, or None if not reported."""
+    match = re.search(r"IP MTU\s+(\d+)", text) or re.search(r"(?m)^\s*MTU\s+(\d+)", text)
+    return int(match.group(1)) if match else None
+
+
+def parse_route_next_hops(text: str) -> list[tuple[str, str]]:
+    """All `via <ip>, <interface>` next hops in a `show ip route` reply."""
+    return re.findall(r"via\s+(\d+\.\d+\.\d+\.\d+),\s*(\S+)", text)
+
+
+def parse_ospf_database(text: str) -> set[tuple[str, str, str]]:
+    """LSA set from `show ip ospf database` as (type, LS ID, advertiser)."""
+    row = re.compile(r"^\s*(Router|Network|Summary|ASBR Summary)\s+(\S+)\s+(\S+)", re.MULTILINE)
+    return set(row.findall(text))
+
+
+def ping_ok(text: str) -> bool:
+    """True when a ping reply shows no packet loss / a 100% success rate."""
+    match = re.search(r"(\d+)% packet loss", text)
+    if match:
+        return int(match.group(1)) == 0
+    match = re.search(r"Success rate is (\d+) percent", text)
+    if match:
+        return int(match.group(1)) == 100
+    return False
+
+
+# --------------------------------------------------------------- plan views
+
+def expected_bound_interfaces(plan: dict[str, Any], node: str) -> list[str]:
+    """Loopback0, Loopback1 (if any), and every link interface for a node."""
+    interfaces = ["Loopback0"]
+    if node in plan.get("loopback1", {}):
+        interfaces.append("Loopback1")
+    interfaces.extend(nb["interface"] for nb in neighbours_by_node(plan).get(node, []))
+    return interfaces
+
+
+def loopback_targets(plan: dict[str, Any], source: str) -> list[tuple[str, str, str]]:
+    """(node, kind, ip) for every other switch's Loopback0 and Loopback1."""
+    targets: list[tuple[str, str, str]] = []
+    for node in switch_nodes(plan):
+        if node == source:
+            continue
+        targets.append((node, "Loopback0", plan["loopback0"][node]))
+        if node in plan.get("loopback1", {}):
+            targets.append((node, "Loopback1", plan["loopback1"][node]))
+    return targets
+
+
+def ecmp_expected_next_hops(plan: dict[str, Any], source: str, peers: list[str]) -> set[str]:
+    """Peer p2p addresses for the given peer nodes on `source`'s links."""
+    return {
+        nb["peer_p2p_ip"]
+        for nb in neighbours_by_node(plan).get(source, [])
+        if nb["peer"] in peers and nb.get("peer_p2p_ip")
+    }
+
+
+# ------------------------------------------------------------------- checks
+
+def _ping(conn: Any, ip: str) -> str:
+    """Single ping with a bounded timeout, falling back to a plain ping."""
+    out = conn.send_command(f"ping {ip} repeat 1 timeout 2")
+    if "Invalid input" in out or "Incomplete command" in out:
+        out = conn.send_command(f"ping {ip}")
+    return out
+
+
+def check_adjacencies(
+    conn: Any, plan: dict[str, Any], node: str, attempts: int = 3
+) -> tuple[bool, str]:
+    expected = neighbours_by_node(plan).get(node, [])
+    problems: list[str] = []
+    for attempt in range(attempts):
+        observed = parse_ospf_neighbors(conn.send_command("show ip ospf neighbor"))
+        problems = []
+        for nb in expected:
+            peer_id = plan["loopback0"][nb["peer"]]
+            got = observed.get(peer_id)
+            if got is None:
+                problems.append(f"{peer_id} ({nb['peer']}) absent")
+            elif got["state"] != "FULL":
+                problems.append(f"{peer_id} ({nb['peer']}) is {got['state']}, not FULL")
+            elif not _iface_equal(nb["interface"], got["interface"]):
+                problems.append(
+                    f"{peer_id} ({nb['peer']}) on {got['interface']}, expected {nb['interface']}"
+                )
+            elif nb.get("peer_p2p_ip") and got["address"] != nb["peer_p2p_ip"]:
+                problems.append(
+                    f"{peer_id} ({nb['peer']}) address {got['address']}, "
+                    f"expected {nb['peer_p2p_ip']}"
+                )
+        if not problems:
+            break
+        if attempt < attempts - 1:
+            time.sleep(2)
+    if problems:
+        return False, "; ".join(problems)
+    return True, f"{len(expected)} neighbour(s) FULL"
+
+
+def check_loopback_reachability(
+    conn: Any, plan: dict[str, Any], node: str
+) -> tuple[bool, str]:
+    failed = [
+        f"{target} {kind} {ip}"
+        for target, kind, ip in loopback_targets(plan, node)
+        if not ping_ok(_ping(conn, ip))
+    ]
+    if failed:
+        return False, f"unreachable: {', '.join(failed)}"
+    total = len(loopback_targets(plan, node))
+    return True, f"all {total} loopback ping(s) ok"
+
+
+def check_ecmp(conn: Any, plan: dict[str, Any], source: str, dest: str) -> tuple[bool, str]:
+    expected = ecmp_expected_next_hops(plan, source, ["spine1", "spine2"])
+    observed = {ip for ip, _iface in parse_route_next_hops(
+        conn.send_command(f"show ip route {plan['loopback0'][dest]}")
+    )}
+    if observed == expected and len(observed) == 2:
+        return True, f"two next hops via spines: {', '.join(sorted(observed))}"
+    return False, f"next hops {sorted(observed)} != expected {sorted(expected)}"
+
+
+def check_direct_p2p(conn: Any, plan: dict[str, Any], source: str, peer: str) -> tuple[bool, str]:
+    ip = next(
+        (nb["peer_p2p_ip"] for nb in neighbours_by_node(plan).get(source, []) if nb["peer"] == peer),
+        None,
+    )
+    if not ip:
+        return False, f"no p2p address for {source} -> {peer} in plan"
+    if ping_ok(_ping(conn, ip)):
+        return True, f"ping {ip} ({peer}) ok"
+    return False, f"ping {ip} ({peer}) failed"
+
+
+def check_mtu(conn: Any, plan: dict[str, Any], node: str) -> tuple[bool, str]:
+    expected = plan["underlay"].get("mtu", 9214)
+    bad: list[str] = []
+    for nb in neighbours_by_node(plan).get(node, []):
+        iface = nb["interface"]
+        mtu = parse_ip_mtu(conn.send_command(f"show interface {iface}"))
+        if mtu != expected:
+            bad.append(f"{iface} MTU {mtu}, expected {expected}")
+    if bad:
+        return False, "; ".join(bad)
+    return True, f"IP MTU {expected} on all link interfaces"
+
+
+def check_node(
+    conn: Any, plan: dict[str, Any], node: str
+) -> tuple[list[tuple[str, bool, str]], set[tuple[str, str, str]]]:
+    """Run the per-node OSPF checks; also return this node's LSA set."""
+    checks: list[tuple[str, bool, str]] = []
+
+    brief = conn.send_command("show ip ospf interface brief")
+    missing = missing_bound_interfaces(expected_bound_interfaces(plan, node), brief)
+    checks.append((
+        "OSPF interface binding",
+        not missing,
+        f"missing: {', '.join(missing)}" if missing else "all interfaces bound",
+    ))
+    checks.append(("OSPF adjacencies", *check_adjacencies(conn, plan, node)))
+    checks.append(("Loopback reachability", *check_loopback_reachability(conn, plan, node)))
+    if node == "border1":
+        checks.append(("ECMP to leaf1", *check_ecmp(conn, plan, "border1", "leaf1")))
+    if node == "spine1":
+        checks.append(("Direct /31 ping to leaf1", *check_direct_p2p(conn, plan, "spine1", "leaf1")))
+    checks.append(("Link MTU", *check_mtu(conn, plan, node)))
+    return checks, parse_ospf_database(conn.send_command("show ip ospf database"))
+
+
+# --------------------------------------------------------------------- main
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Validate a built underlay (OSPF only for now)."
+    )
+    parser.add_argument("--mode", required=True, choices=["ospf"],
+                        help="Underlay variant to validate.")
+    parser.add_argument("--plan", default=None, help="Path to addressing-plan.yml.")
+    parser.add_argument("--lab", default="arista-dc-vxlan-base", help="Containerlab lab name.")
+    parser.add_argument("--only", default=None, help="Comma-separated node names to validate.")
+    parser.add_argument("--fail-fast", action="store_true",
+                        help="Stop at the first failed node instead of continuing with the rest.")
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    plan = load_plan(find_plan(args.plan))
+    only = {n.strip() for n in args.only.split(",")} if args.only else None
+    switches = [n for n in switch_nodes(plan) if not only or n in only]
+
+    print(f"=== Underlay validation: {args.mode.upper()} (plan: {args.plan or 'addressing-plan.yml'}) ===")
+
+    failures: list[str] = []
+
+    print("\n--- Discovery ---")
+    mgmt, states = _discover(args.lab)
+    required = switch_nodes(plan) + host_nodes(plan)
+    missing_nodes = [n for n in required if n not in mgmt]
+    if missing_nodes:
+        failures.append("discovery")
+        print(f"FAIL discovery: nodes missing management IPs: {', '.join(missing_nodes)}")
+    else:
+        not_running = [
+            n for n in required if n in states and states[n].lower() != "running"
+        ]
+        if not_running:
+            failures.append("discovery")
+            print(f"FAIL discovery: nodes not running: {', '.join(not_running)}")
+        else:
+            print(f"PASS discovery: all {len(required)} nodes present with management IPs")
+
+    databases: dict[str, set[tuple[str, str, str]]] = {}
+    stopped_early = False
+    for index, node in enumerate(switches, 1):
+        if node not in mgmt:
+            failures.append(node)
+            print(f"\n[{index}/{len(switches)}] {node} ({args.lab}): FAIL no management IP, skipped")
+            continue
+        print(f"\n[{index}/{len(switches)}] {node} ({mgmt[node]})")
+        conn = _connect("arista_eos", mgmt[node])
+        try:
+            conn.enable()
+            if not conn.check_enable_mode():
+                raise RuntimeError("Failed to enter privileged EXEC mode (no # prompt after enable).")
+            checks, database = check_node(conn, plan, node)
+            databases[node] = database
+        except Exception as exc:
+            failures.append(node)
+            print(f"  FAIL connection/checks: {exc}")
+            if args.fail_fast:
+                stopped_early = True
+                break
+            continue
+        finally:
+            conn.disconnect()
+        node_failed = False
+        for name, ok, detail in checks:
+            print(f"  {'PASS' if ok else 'FAIL'} {name}: {detail}")
+            if not ok:
+                failures.append(f"{node}: {name}")
+                node_failed = True
+        if node_failed and args.fail_fast:
+            stopped_early = True
+            break
+
+    if not stopped_early and databases:
+        print("\n--- OSPF database consistency ---")
+        router_count = len(switch_nodes(plan))
+        unique = set()
+        for database in databases.values():
+            unique.add(tuple(sorted(database)))
+        if len(unique) != 1:
+            failures.append("ospf database")
+            print(f"FAIL OSPF database: {len(unique)} distinct LSA sets across {len(databases)} switch(es)")
+        else:
+            router_lsas = {row for row in next(iter(databases.values())) if row[0] == "Router"}
+            if len(router_lsas) == router_count:
+                print(f"PASS OSPF database: identical LSA set on {len(databases)} switch(es), "
+                      f"{router_count} Router LSA(s)")
+            else:
+                failures.append("ospf database")
+                print(f"FAIL OSPF database: {len(router_lsas)} Router LSA(s), expected {router_count}")
+
+    print("\n=== Summary ===")
+    if failures:
+        print(f"Failures ({len(failures)}):")
+        for failure in failures:
+            print(f"  - {failure}")
+        return 1
+    print(f"All checks passed ({args.mode}). Safe to persist with `clab save`.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -141,7 +141,7 @@ Fabric IP addresses/routes, VLANs and gateways are your design to add, the topol
 
 The base topology boots unconfigured. The design docs and build script in this repo build the underlay and overlay on top of it.
 
-**Clone the repo first if you want to build or verify the underlay.** Deploying from the URL is enough for the bare topology, but the build and verification work needs the scripts and docs in a local working copy. Clone into `github-remote/arista-dc-vxlan-base/` (see [Deploy, from a local clone](#from-a-local-clone)), then run `uv sync` from the clone root. The scripts live in `src/arista_dc_lab_vxlan_base_topology/underlay.py`, exposed as the `underlay` command by `pyproject.toml`, and read `addressing-plan.yml` from the repo root. Validation scripts per variant are planned and not built yet.
+**Clone the repo first if you want to build or verify the underlay.** Deploying from the URL is enough for the bare topology, but the build and verification work needs the scripts and docs in a local working copy. Clone into `github-remote/arista-dc-vxlan-base/` (see [Deploy, from a local clone](#from-a-local-clone)), then run `uv sync` from the clone root. The build script lives in `src/arista_dc_lab_vxlan_base_topology/underlay.py`, exposed as the `underlay` command by `pyproject.toml`, and reads `addressing-plan.yml` from the repo root. OSPF validation is built in `validate.py`, exposed as the `validate` command. Validation for the eBGP variants is still planned.
 
 - [`addressing-plan.yml`](addressing-plan.yml): source of truth for every loopback, link, ASN, tenant, VLAN and VNI.
 - [`addressing-and-numbering-plan.md`](addressing-and-numbering-plan.md): how the numbering reads at a glance.
@@ -155,6 +155,7 @@ uv run underlay --mode ospf --dry-run    # narrate and print config, change noth
 uv run underlay --mode ospf              # guided: confirm, apply, verify per device
 uv run underlay --mode ebgp --yes        # apply everything, no prompts
 uv run underlay --mode ebgp-unnumbered --yes  # unnumbered eBGP, apply everything
+uv run validate --mode ospf              # post-build checks for a built OSPF underlay
 ```
 
 The script discovers management IPs with `clab inspect` at run time. Hosts are not configured. Their Loopback0 addresses `.33` to `.38` stay reserved for possible future VXLAN host-to-host use. Use `--configure-hosts` to set them on `lo` anyway. Switches are saved with `write memory` by default, use `--no-save` for running-config only. `write memory` persists inside the container, run `clab save` afterwards to export the configs for a redeploy.
@@ -170,6 +171,7 @@ The script discovers management IPs with `clab inspect` at run time. Hosts are n
 ├── underlay-options.md
 ├── overlay-options.md
 ├── src/arista_dc_lab_vxlan_base_topology/underlay.py  # guided underlay build script
+├── src/arista_dc_lab_vxlan_base_topology/validate.py  # post-build OSPF validation
 ├── pyproject.toml                  # uv project, netmiko + pyyaml
 ├── Arista-cEOS-Docker-Import-How-To.md  # how to download, verify, import and tag ceos:latest
 ├── .gitignore
@@ -180,4 +182,4 @@ The script discovers management IPs with `clab inspect` at run time. Hosts are n
 
 ## Status
 
-The base topology deploys from the repository URL. The underlay build script passes dry-run checks for all three modes. A live underlay apply and the per-variant validation scripts are still pending.
+The base topology deploys from the repository URL. The underlay build script passes dry-run checks for all three modes, and a live OSPF apply was verified (`external2` `FULL` to both borders). The OSPF validation script is built and mock-tested; a full-fabric validation run is pending. Validation scripts for the eBGP variants are still planned.

@@ -244,21 +244,33 @@ flowchart TB
 
 ## Validation plan (per scenario)
 
-A dedicated test/validation script per variant is planned. The build script comes first. The build script already does per-device local checks with `--verify` (default on): every `ip ospf area` interface must appear in `show ip ospf interface brief`, and the BGP process plus its neighbours must appear in `show bgp summary`. Those checks catch a rejected config line immediately. They cannot check adjacencies, because a device applied before its peers legitimately has none yet. Planned checks, in order:
+The build script already does per-device local checks with `--verify` (default on): every `ip ospf area` interface must appear in `show ip ospf interface brief`, and the BGP process plus its neighbours must appear in `show bgp summary`. Those checks catch a rejected config line immediately. They cannot check adjacencies, because a device applied before its peers legitimately has none yet.
 
-1. **Discovery:** `clab inspect --name arista-dc-vxlan-base` shows all 16 nodes `running` with management IPs.
-2. **Adjacencies.** Every switch reports its expected neighbours.
-- OSPF: all `Full`.
-- eBGP unnumbered: all `Established` in the `UNDERLAY` peer group.
-- eBGP /31: all `Established`, neighbours by peer IPv4 address.
-3. **Loopback reachability (all variants).** Ping every switch Loopback0 and Loopback1 from every switch. Loopbacks are the only stable addresses in all three variants, so this is the reachability proof for all of them.
-4. **ECMP.** From `border1`, `show ip route 10.0.0.11` shows two next hops, one via each spine, in all variants.
-5. **Variant-specific reachability:**
-- *OSPF:* also ping across a `/31` link directly (e.g. `10.1.1.1` from spine1) and confirm OSPF database consistency with `show ip ospf database | count`.
-- *eBGP /31:* also ping across a `/31` link directly (e.g. `10.1.1.1` from spine1).
-- *eBGP unnumbered:* there are **no link IPv4 addresses to ping**. Reachability across an unnumbered link is proven indirectly: ping the peer's Loopback0 and confirm the route's next hop is an IPv6 link-local (`fe80::…%EthernetX`) in `show ip route` / `show bgp ipv4 unicast`. Confirm IPv6 adjacency with `show ipv6 neighbors` on the link interface and that RA-based discovery found the peer (`show ipv6 nd ra interfaces`).
-6. **Negative check (eBGP unnumbered).** `show ip interface brief` shows no IPv4 address on any underlay link interface. Only loopbacks.
-7. **MTU.** `show interface EthernetX` shows IP MTU 9214 on every underlay link interface.
-8. **Host check (only with `--configure-hosts`).** From each host itself, ping its own `lo` Loopback0 (`10.0.0.33` to `.38`) and confirm with `ip -o addr show dev lo`. The `lo` address is local only and is not reachable from the switches.
+**OSPF validation is built** in `src/arista_dc_lab_vxlan_base_topology/validate.py`, exposed as the `validate` command:
+
+```bash
+uv run validate --mode ospf
+```
+
+It checks, in order:
+
+1. **Discovery:** `clab inspect` shows all 16 nodes with management IPs (and `running`, when the state field is reported).
+2. **OSPF interface binding:** every loopback and link interface appears in `show ip ospf interface brief`.
+3. **Adjacencies:** every switch reports all expected neighbours as `FULL`, on the expected interface and `/31` address.
+4. **Loopback reachability:** from every switch, ping every other switch's Loopback0 and Loopback1. Loopbacks are the only stable addresses, so this is the reachability proof.
+5. **ECMP:** from `border1`, `show ip route 10.0.0.11` shows two next hops, one via each spine.
+6. **Direct `/31` ping:** `10.1.1.1` from `spine1` (leaf1's address on the spine1-leaf1 link).
+7. **MTU:** `show interface EthernetX` shows IP MTU 9214 on every underlay link interface.
+8. **OSPF database consistency:** every switch reports the same LSA set, with one Router LSA per switch.
+
+`validate` exits non-zero on any failure and reports PASS/FAIL per check. Use `--only <node,...>` to validate a subset and `--fail-fast` to stop at the first failed node. Hosts are not checked: host Loopback0 addresses live on Linux `lo` only and are not reachable from the fabric.
+
+**Still planned for the eBGP variants:**
+
+- **Adjacencies:** all `Established`. Unnumbered: in the `UNDERLAY` peer group. `/31`: neighbours by peer IPv4 address.
+- **ECMP:** same `border1` to `10.0.0.11` two-next-hop check.
+- **eBGP /31:** also ping across a `/31` link directly (e.g. `10.1.1.1` from spine1).
+- **eBGP unnumbered:** there are **no link IPv4 addresses to ping**. Ping the peer's Loopback0 and confirm the route's next hop is an IPv6 link-local (`fe80::…%EthernetX`) in `show ip route` / `show bgp ipv4 unicast`. Confirm IPv6 adjacency with `show ipv6 neighbors` on the link interface and that RA-based discovery found the peer (`show ipv6 nd ra interfaces`). Negative check: `show ip interface brief` shows no IPv4 address on any underlay link interface, only loopbacks.
+- **Host check (only with `--configure-hosts`):** from each host itself, ping its own `lo` Loopback0 (`10.0.0.33` to `.38`) and confirm with `ip -o addr show dev lo`.
 
 Persist a validated build with `clab save` before destroying or reconfiguring.
