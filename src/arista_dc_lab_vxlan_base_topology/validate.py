@@ -42,6 +42,9 @@ Usage (from the repo root, after `uv sync`):
 
     uv run validate --mode ospf
     uv run validate --mode ebgp
+
+If the lab was built with the other protocol, validation stops early
+with a wrong-mode message instead of failing every adjacency check.
 """
 
 from __future__ import annotations
@@ -502,6 +505,33 @@ def check_node(
     return checks, None
 
 
+def detect_protocol_presence(
+    conn: Any, plan: dict[str, Any], node: str
+) -> tuple[bool, bool]:
+    """Return (ospf_present, bgp_present) for one switch.
+
+    OSPF counts as present when an expected interface is bound in
+    `show ip ospf interface brief` or `show ip ospf` reports a router
+    ID / area count. eBGP counts as present when `show bgp summary`
+    carries the `Router identifier` header. Both can be present when
+    one build was applied on top of another; neither can be present
+    when the switch was never built.
+    """
+    router_id, _local_as, _neighbours = parse_bgp_summary(
+        conn.send_command("show bgp summary")
+    )
+    bgp_present = router_id is not None
+    brief = conn.send_command("show ip ospf interface brief")
+    missing = missing_bound_interfaces(expected_bound_interfaces(plan, node), brief)
+    ospf_text = conn.send_command("show ip ospf")
+    ospf_present = (
+        len(missing) < len(expected_bound_interfaces(plan, node))
+        or "Router ID is" in ospf_text
+        or "Number of areas" in ospf_text
+    )
+    return ospf_present, bgp_present
+
+
 # --------------------------------------------------------------------- main
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -544,6 +574,44 @@ def main(argv: list[str] | None = None) -> int:
             print(f"FAIL discovery: nodes not running: {', '.join(not_running)}")
         else:
             print(f"PASS discovery: all {len(required)} nodes present with management IPs")
+
+    # Wrong-mode guard: validating an OSPF build as eBGP (or the reverse)
+    # otherwise fails every adjacency check while reachability passes.
+    # Probe one switch and stop early when the requested protocol is
+    # absent and the other one is clearly present. Both present (one
+    # build applied on top of another) and neither present (never built)
+    # fall through to the normal per-node checks.
+    probe = next((node for node in switches if node in mgmt), None)
+    if probe is not None:
+        try:
+            conn = _connect("arista_eos", mgmt[probe])
+            try:
+                conn.enable()
+                if not conn.check_enable_mode():
+                    raise RuntimeError("Failed to enter privileged EXEC mode (no # prompt after enable).")
+                ospf_present, bgp_present = detect_protocol_presence(conn, plan, probe)
+            finally:
+                conn.disconnect()
+        except Exception as exc:
+            print(f"  (wrong-mode probe on {probe} skipped: {exc})")
+        else:
+            expected_protocol = "BGP" if args.mode == "ebgp" else "OSPF"
+            if args.mode == "ebgp" and ospf_present and not bgp_present:
+                other, other_name = "ospf", "OSPF"
+            elif args.mode == "ospf" and bgp_present and not ospf_present:
+                other, other_name = "ebgp", "eBGP"
+            else:
+                other, other_name = None, None
+            if other is not None:
+                print(f"FAIL wrong mode: {probe} appears to be built with {other_name}, "
+                      f"not {expected_protocol}.")
+                print(f"  No {expected_protocol} process was found, but {other_name} is running.")
+                print(f"  Re-run with `uv run validate --mode {other}`, or destroy/redeploy "
+                      f"and build with `uv run underlay --mode {args.mode}`.")
+                return 1
+            if ospf_present and bgp_present:
+                print(f"  Note: {probe} reports both OSPF and BGP. One build may have been "
+                      "applied on top of the other; normal checks follow.")
 
     databases: dict[str, set[tuple[str, str, str]]] = {}
     stopped_early = False
