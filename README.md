@@ -169,6 +169,7 @@ uv run underlay --mode ebgp --yes        # apply everything, no prompts
 uv run underlay --mode ebgp-unnumbered --yes  # unnumbered eBGP, apply everything
 uv run validate --mode ospf              # post-build checks for a built OSPF underlay
 uv run validate --mode ebgp              # post-build checks for a built eBGP /31 underlay
+uv run validate --mode ebgp-unnumbered   # post-build checks for a built unnumbered eBGP underlay
 uv run breakfix --mode ospf --list       # break/fix scenarios for a passing OSPF lab
 uv run breakfix --mode ospf              # pick a fault, diagnose and fix it, then re-verify
 ```

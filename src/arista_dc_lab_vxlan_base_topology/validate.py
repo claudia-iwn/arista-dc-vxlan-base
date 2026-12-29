@@ -5,9 +5,8 @@ configured, so it can assert things the per-device `--verify` in
 `underlay.py` cannot: adjacencies, loopback reachability, ECMP, and
 OSPF database consistency.
 
-Currently OSPF (`--mode ospf`) and eBGP over /31 (`--mode ebgp`).
-The eBGP-unnumbered variant follows the same shape: adjacency state,
-loopback reachability, ECMP, MTU, plus variant-specific link checks.
+Currently OSPF (`--mode ospf`), eBGP over /31 (`--mode ebgp`), and
+unnumbered eBGP over IPv6 link-locals (`--mode ebgp-unnumbered`).
 
 Checks, in order:
 
@@ -34,6 +33,11 @@ Checks, in order:
      /31 link subnet are present in `show ip bgp` (the `network`
      statements). eBGP has no link-state database; loopback
      reachability proves the advertisements propagate.
+   - eBGP-unnumbered: only the Loopback0/Loopback1 /32s are
+     advertised (there are no /31 subnets), and every link interface
+     carries an IPv6 link-local address and no IPv4 address.
+6b. Direct link check (unnumbered only): from `border1`, the route to
+    `leaf1` has two next hops, one out of each spine link interface.
 
 Hosts are not checked: host Loopback0 addresses live on Linux `lo`
 only and are not reachable from the fabric.
@@ -42,6 +46,7 @@ Usage (from the repo root, after `uv sync`):
 
     uv run validate --mode ospf
     uv run validate --mode ebgp
+    uv run validate --mode ebgp-unnumbered
 
 Run after every switch has been built. Adjacency checks retry for
 about 15 seconds, so sessions still converging after the last node
@@ -90,6 +95,21 @@ MODE_SUMMARIES: dict[str, str] = {
         "Established at the expected remote AS, every loopback reachable "
         "from every switch, ECMP across both spines, IP MTU 9214 on every "
         "link, and the switch's own loopback /32s and /31 link subnets present in the BGP table. "
+        "The fabric is therefore a working transport for an overlay, but it "
+        "still has no VXLAN, EVPN, MLAG, or tenant addressing. The next "
+        "build step can be static HER, HER with EVPN, or VXLAN for one "
+        "tenant, multiple tenants, or no tenant separation, where a "
+        "no-tenant build drops tenant boundaries and per-tenant L3VNIs, "
+        "putting all VLANs in one shared routing domain with one shared "
+        "L3VNI and one common route target, so any VLAN can route to any "
+        "other and there is no tenant isolation."
+    ),
+    "ebgp-unnumbered": (
+        "Unnumbered eBGP over IPv6 link-locals is validated end to end, "
+        "with every interface neighbour Established at the expected remote "
+        "AS, no IPv4 address on any link interface, every loopback reachable "
+        "from every switch, ECMP across both spines, IP MTU 9214 on every "
+        "link, and the switch's own loopback /32s present in the BGP table. "
         "The fabric is therefore a working transport for an overlay, but it "
         "still has no VXLAN, EVPN, MLAG, or tenant addressing. The next "
         "build step can be static HER, HER with EVPN, or VXLAN for one "
@@ -234,6 +254,39 @@ def bgp_established(observed: dict[str, dict[str, str]], address: str) -> bool:
     """True when `address` appears in `show bgp summary` as Established."""
     row = observed.get(address)
     return row is not None and row["state"] in ("Estab", "Established", "estab", "established")
+
+
+def parse_unnumbered_neighbors(text: str) -> dict[str, dict[str, str]]:
+    """Parse `show bgp summary` for unnumbered (interface) BGP sessions.
+
+    Neighbours are keyed by their IPv6 link-local address with the
+    interface as scope, e.g. ``fe80::250:56ff:fe00:1%Ethernet1``. The
+    actual link-local address is auto-generated, so this returns
+    {interface scope as printed: {as, state}} and callers match scopes
+    against the plan's interface names. AS/state token positions follow
+    the same wide/narrow split as `parse_bgp_summary`.
+    """
+    wide = "Session State" in text
+    neighbours: dict[str, dict[str, str]] = {}
+    for line in text.splitlines():
+        tokens = line.split()
+        start = next(
+            (i for i, t in enumerate(tokens) if ":" in t and "%" in t), None
+        )
+        if start is None:
+            continue
+        scope = tokens[start].rsplit("%", 1)[-1]
+        if wide:
+            if len(tokens) - start < 3 or not tokens[start + 1].isdigit():
+                continue
+            neighbours[scope] = {"as": tokens[start + 1], "state": tokens[start + 2]}
+        else:
+            if len(tokens) - start < 9:
+                continue
+            if tokens[start + 1] not in ("4", "6") or not tokens[start + 2].isdigit():
+                continue
+            neighbours[scope] = {"as": tokens[start + 2], "state": tokens[start + 8]}
+    return neighbours
 
 
 def _iface_equal(expected: str, observed: str) -> bool:
@@ -449,22 +502,68 @@ def check_bgp_adjacencies(
     return True, f"{len(expected)} neighbour(s) Established"
 
 
-def check_bgp_advertisements(
-    conn: Any, plan: dict[str, Any], node: str
+def check_unnumbered_adjacencies(
+    conn: Any, plan: dict[str, Any], node: str, attempts: int = 6, delay: float = 3.0
 ) -> tuple[bool, str]:
-    """The switch's own Loopback0/Loopback1 /32s and /31 link subnets are in BGP.
+    """Every expected interface neighbour is Established at the expected AS.
+
+    Sessions are keyed by IPv6 link-local scope, so each expected link
+    interface must appear in `show bgp summary` with the peer's ASN and
+    an Established state. Retried like `check_bgp_adjacencies`; the raw
+    summary is included on failure.
+    """
+    expected = neighbours_by_node(plan).get(node, [])
+    problems: list[str] = []
+    last_summary = ""
+    for attempt in range(attempts):
+        last_summary = conn.send_command("show bgp summary")
+        observed = parse_unnumbered_neighbors(last_summary)
+        problems = []
+        for nb in expected:
+            got = next(
+                (row for scope, row in observed.items()
+                 if _iface_equal(nb["interface"], scope)),
+                None,
+            )
+            if got is None:
+                problems.append(f"{nb['interface']} ({nb['peer']}) absent")
+            elif got["state"] not in ("Estab", "Established", "estab", "established"):
+                problems.append(
+                    f"{nb['interface']} ({nb['peer']}) is {got['state']}, not Established"
+                )
+            elif got["as"] != str(plan["asns"][nb["peer"]]):
+                problems.append(
+                    f"{nb['interface']} ({nb['peer']}) AS {got['as']}, "
+                    f"expected {plan['asns'][nb['peer']]}"
+                )
+        if not problems:
+            break
+        if attempt < attempts - 1:
+            time.sleep(delay)
+    if problems:
+        return False, "; ".join(problems) + f" (last `show bgp summary`:\n{last_summary.strip()})"
+    return True, f"{len(expected)} interface neighbour(s) Established"
+
+
+def check_bgp_advertisements(
+    conn: Any, plan: dict[str, Any], node: str, mode: str = "ebgp"
+) -> tuple[bool, str]:
+    """The switch's own Loopback0/Loopback1 /32s are in BGP, plus the /31
+    link subnets in `--mode ebgp`.
 
     The /31 subnets matter for return traffic: replies to a ping sent
     from a /31 interface address need a route to that address, which
-    only exists when the /31 network is advertised.
+    only exists when the /31 network is advertised. Unnumbered links
+    have no IPv4 subnets to advertise.
     """
     prefixes = [f"{plan['loopback0'][node]}/32"]
     if node in plan.get("loopback1", {}):
         prefixes.append(f"{plan['loopback1'][node]}/32")
-    plen = plan["underlay"]["ebgp"]["prefix_length"]
-    for nb in neighbours_by_node(plan).get(node, []):
-        base = ipaddress.ip_network(f"{nb['p2p_ip']}/{plen}", strict=False)
-        prefixes.append(f"{base.network_address}/{plen}")
+    if mode == "ebgp":
+        plen = plan["underlay"]["ebgp"]["prefix_length"]
+        for nb in neighbours_by_node(plan).get(node, []):
+            base = ipaddress.ip_network(f"{nb['p2p_ip']}/{plen}", strict=False)
+            prefixes.append(f"{base.network_address}/{plen}")
     missing = [
         prefix for prefix in prefixes
         if "BGP routing table entry for" not in conn.send_command(f"show ip bgp {prefix}")
@@ -472,6 +571,28 @@ def check_bgp_advertisements(
     if missing:
         return False, f"not in BGP table: {', '.join(missing)}"
     return True, f"own prefixes advertised: {', '.join(prefixes)}"
+
+
+def check_unnumbered_links(
+    conn: Any, plan: dict[str, Any], node: str
+) -> tuple[bool, str]:
+    """Every link interface has an IPv6 link-local address and no IPv4.
+
+    `show interface` reports an `Internet address is` line only when an
+    IPv4 address is configured, and an `IPv6 address is` line when
+    `ipv6 enable` has produced a link-local address.
+    """
+    problems: list[str] = []
+    for nb in neighbours_by_node(plan).get(node, []):
+        iface = nb["interface"]
+        output = conn.send_command(f"show interface {iface}")
+        if "Internet address is" in output:
+            problems.append(f"{iface} has an IPv4 address")
+        if "IPv6 address is" not in output and "fe80::" not in output:
+            problems.append(f"{iface} has no IPv6 link-local address")
+    if problems:
+        return False, "; ".join(problems)
+    return True, "no IPv4 on link interfaces; IPv6 link-local on all"
 
 
 def check_loopback_reachability(
@@ -496,6 +617,27 @@ def check_ecmp(conn: Any, plan: dict[str, Any], source: str, dest: str) -> tuple
     if observed == expected and len(observed) == 2:
         return True, f"two next hops via spines: {', '.join(sorted(observed))}"
     return False, f"next hops {sorted(observed)} != expected {sorted(expected)}"
+
+
+def check_ecmp_unnumbered(
+    conn: Any, plan: dict[str, Any], source: str, dest: str
+) -> tuple[bool, str]:
+    """Two next hops to `dest`, one out of each spine link interface.
+
+    Next hops are IPv6 link-locals (RFC 8950 next-hop origin), so the
+    check keys on the egress interfaces instead of next-hop addresses.
+    """
+    expected = {
+        nb["interface"]
+        for nb in neighbours_by_node(plan).get(source, [])
+        if nb["peer"] in ("spine1", "spine2")
+    }
+    output = conn.send_command(f"show ip route {plan['loopback0'][dest]}")
+    hops = re.findall(r"via\s+(\S+),\s*(\S+)", output)
+    observed = {iface for _next_hop, iface in hops}
+    if len(hops) == 2 and observed == expected:
+        return True, f"two next hops via spine links: {', '.join(sorted(observed))}"
+    return False, f"next hops {sorted(hops)} != expected interfaces {sorted(expected)}"
 
 
 def check_direct_p2p(conn: Any, plan: dict[str, Any], source: str, peer: str) -> tuple[bool, str]:
@@ -541,14 +683,22 @@ def check_node(
             f"missing: {', '.join(missing)}" if missing else "all interfaces bound",
         ))
         checks.append(("OSPF adjacencies", *check_adjacencies(conn, plan, node)))
-    else:  # mode == "ebgp"
+    elif mode == "ebgp":
         checks.append(("BGP process", *check_bgp_process(conn, plan, node)))
         checks.append(("BGP adjacencies", *check_bgp_adjacencies(conn, plan, node)))
         checks.append(("BGP advertisements", *check_bgp_advertisements(conn, plan, node)))
+    else:  # mode == "ebgp-unnumbered"
+        checks.append(("BGP process", *check_bgp_process(conn, plan, node)))
+        checks.append(("BGP adjacencies", *check_unnumbered_adjacencies(conn, plan, node)))
+        checks.append(("BGP advertisements", *check_bgp_advertisements(conn, plan, node, mode)))
+        checks.append(("Unnumbered links", *check_unnumbered_links(conn, plan, node)))
     checks.append(("Loopback reachability", *check_loopback_reachability(conn, plan, node)))
     if node == "border1":
-        checks.append(("ECMP to leaf1", *check_ecmp(conn, plan, "border1", "leaf1")))
-    if node == "spine1":
+        if mode == "ebgp-unnumbered":
+            checks.append(("ECMP to leaf1", *check_ecmp_unnumbered(conn, plan, "border1", "leaf1")))
+        else:
+            checks.append(("ECMP to leaf1", *check_ecmp(conn, plan, "border1", "leaf1")))
+    if node == "spine1" and mode in ("ospf", "ebgp"):
         checks.append(("Direct /31 ping to leaf1", *check_direct_p2p(conn, plan, "spine1", "leaf1")))
     checks.append(("Link MTU", *check_mtu(conn, plan, node)))
     if mode == "ospf":
@@ -587,9 +737,9 @@ def detect_protocol_presence(
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Validate a built underlay (OSPF and eBGP /31)."
+        description="Validate a built underlay (OSPF, eBGP /31, or eBGP unnumbered)."
     )
-    parser.add_argument("--mode", required=True, choices=["ospf", "ebgp"],
+    parser.add_argument("--mode", required=True, choices=["ospf", "ebgp", "ebgp-unnumbered"],
                         help="Underlay variant to validate.")
     parser.add_argument("--plan", default=None, help="Path to addressing-plan.yml.")
     parser.add_argument("--lab", default="arista-dc-vxlan-base", help="Containerlab lab name.")
@@ -646,8 +796,8 @@ def main(argv: list[str] | None = None) -> int:
         except Exception as exc:
             print(f"  (wrong-mode probe on {probe} skipped: {exc})")
         else:
-            expected_protocol = "BGP" if args.mode == "ebgp" else "OSPF"
-            if args.mode == "ebgp" and ospf_present and not bgp_present:
+            expected_protocol = "BGP" if args.mode in ("ebgp", "ebgp-unnumbered") else "OSPF"
+            if args.mode in ("ebgp", "ebgp-unnumbered") and ospf_present and not bgp_present:
                 other, other_name = "ospf", "OSPF"
             elif args.mode == "ospf" and bgp_present and not ospf_present:
                 other, other_name = "ebgp", "eBGP"

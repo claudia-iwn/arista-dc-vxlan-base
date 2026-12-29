@@ -257,6 +257,7 @@ The build script already does per-device local checks with `--verify` (default o
 ```bash
 uv run validate --mode ospf              # built OSPF underlay
 uv run validate --mode ebgp              # built eBGP /31 underlay
+uv run validate --mode ebgp-unnumbered   # built unnumbered eBGP underlay
 ```
 
 It checks, in order:
