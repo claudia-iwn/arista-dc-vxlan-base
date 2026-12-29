@@ -104,6 +104,27 @@ def neighbours_by_node(plan: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
 
 # ------------------------------------------------------------ discovery
 
+def _flatten_inspect(data: Any) -> list[dict[str, Any]] | None:
+    """Normalize `clab inspect --format json` into a flat list of entries.
+
+    Current containerlab groups entries by lab name:
+    ``{"<lab>": [{...}, ...]}``. Older output is a bare list. Accept
+    both, plus a top-level ``containers`` key, and drop anything that
+    is not an entry dict.
+    """
+    if isinstance(data, list):
+        return [e for e in data if isinstance(e, dict)]
+    if isinstance(data, dict):
+        if isinstance(data.get("containers"), list):
+            return [e for e in data["containers"] if isinstance(e, dict)]
+        flat: list[dict[str, Any]] = []
+        for value in data.values():
+            if isinstance(value, list):
+                flat.extend(e for e in value if isinstance(e, dict))
+        return flat
+    return None
+
+
 def discover_mgmt_ips(lab: str) -> dict[str, str]:
     """Return {node: mgmt IPv4} via `clab inspect`, falling back to --all."""
     def run(args: list[str]) -> list[dict[str, Any]] | None:
@@ -114,7 +135,7 @@ def discover_mgmt_ips(lab: str) -> dict[str, str]:
         if proc.returncode != 0 or not proc.stdout.strip():
             return None
         try:
-            return json.loads(proc.stdout)
+            return _flatten_inspect(json.loads(proc.stdout))
         except json.JSONDecodeError:
             return None
 
