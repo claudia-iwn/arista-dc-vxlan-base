@@ -6,13 +6,16 @@ protocol), shows the generated EOS config, asks for confirmation,
 applies it over SSH with Netmiko, writes memory, and verifies the
 result before moving on.
 
-Two underlay variants, selected with --mode:
+Three underlay variants, selected with --mode:
 
-  ospf   OSPF area 0.0.0.0 on /31 point-to-point links, router-id =
-         Loopback0.
-  ebgp   Unnumbered eBGP: no IPv4 on link interfaces, sessions run
-         over IPv6 link-locals (RFC 5549 / 8950) via a peer group,
-         Loopback0/Loopback1 advertised as /32 networks.
+  ospf    OSPF area 0.0.0.0 on /31 point-to-point links, router-id =
+          Loopback0.
+  ebgp    Unnumbered eBGP: no IPv4 on link interfaces, sessions run
+          over IPv6 link-locals (RFC 5549 / 8950) via a peer group,
+          Loopback0/Loopback1 advertised as /32 networks.
+  ebgp31  eBGP over /31 point-to-point links: same p2p_ip addresses
+          as OSPF, neighbours by peer IPv4 address, Loopback0/
+          Loopback1 advertised as /32 networks, IPv4 unicast only.
 
 Management IPs are discovered at run time with
 `clab inspect --name <lab> --format json`, so the script works with
@@ -25,12 +28,13 @@ Usage (from the repo root, after `uv sync`):
 
     uv run underlay --mode ospf --dry-run    # narrate only, no changes
     uv run underlay --mode ospf              # guided, confirm per device
-    uv run underlay --mode ebgp --yes        # apply everything, no prompts
+    uv run underlay --mode ebgp31 --yes      # apply everything, no prompts
 
 Validation is a separate, planned step (see underlay-options.md):
 OSPF adjacency via `show ip ospf neighbor`; eBGP adjacency via
 `show bgp summary`, with reachability proven by pinging peer
-Loopback0/1 addresses (there are no link IPs to ping in eBGP mode).
+Loopback0/1 addresses (there are no link IPs to ping in unnumbered
+ebgp mode).
 """
 
 from __future__ import annotations
@@ -91,8 +95,8 @@ def neighbours_by_node(plan: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
         if len(ends) != 2:
             raise SystemExit(f"link {link.get('name')!r} does not have exactly 2 endpoints")
         a, b = ends
-        neighbours.setdefault(a["node"], []).append({**a, "peer": b["node"], "peer_ospf_ip": b.get("ospf_ip")})
-        neighbours.setdefault(b["node"], []).append({**b, "peer": a["node"], "peer_ospf_ip": a.get("ospf_ip")})
+        neighbours.setdefault(a["node"], []).append({**a, "peer": b["node"], "peer_p2p_ip": b.get("p2p_ip")})
+        neighbours.setdefault(b["node"], []).append({**b, "peer": a["node"], "peer_p2p_ip": a.get("p2p_ip")})
     return neighbours
 
 
@@ -141,6 +145,7 @@ def build_switch_config(
     l0 = plan["loopback0"][node]
     l1 = plan.get("loopback1", {}).get(node)
     asn = plan["asns"][node]
+    mtu = plan["underlay"].get("mtu", 9214)
     lines: list[str] = [f"hostname {node}", "ip routing"]
     narration = [f"hostname {node}; ip routing enabled"]
     lines.append("interface Loopback0")
@@ -157,10 +162,11 @@ def build_switch_config(
         for nb in neighbours:
             lines.append(f"interface {nb['interface']}")
             lines.append("   no switchport")
-            lines.append(f"   ip address {nb['ospf_ip']}/{plen}")
+            lines.append(f"   mtu {mtu}")
+            lines.append(f"   ip address {nb['p2p_ip']}/{plen}")
             lines.append(f"   ip ospf {process} area {area}")
             narration.append(
-                f"{nb['interface']} -> {nb['peer']}: {nb['ospf_ip']}/{plen}, "
+                f"{nb['interface']} -> {nb['peer']}: {nb['p2p_ip']}/{plen}, "
                 f"OSPF process {process} area {area}"
             )
         lines.append(f"router ospf {process}")
@@ -181,6 +187,7 @@ def build_switch_config(
         for nb in neighbours:
             lines.append(f"interface {nb['interface']}")
             lines.append("   no switchport")
+            lines.append(f"   mtu {mtu}")
             lines.append("   ipv6 enable")
             narration.append(
                 f"{nb['interface']} -> {nb['peer']}: no IPv4 address, "
@@ -209,8 +216,42 @@ def build_switch_config(
             f"link-locals (RFC 8950 next hops); advertising {l0}/32"
             + (f" and {l1}/32" if l1 else "")
         )
+    elif mode == "ebgp31":
+        cfg = plan["underlay"]["ebgp31"]
+        plen = cfg["prefix_length"]
+        for nb in neighbours:
+            lines.append(f"interface {nb['interface']}")
+            lines.append("   no switchport")
+            lines.append(f"   mtu {mtu}")
+            lines.append(f"   ip address {nb['p2p_ip']}/{plen}")
+            narration.append(
+                f"{nb['interface']} -> {nb['peer']}: {nb['p2p_ip']}/{plen}, "
+                f"eBGP /31 (neighbour by IPv4, remote-as {plan['asns'][nb['peer']]})"
+            )
+        lines.append(f"router bgp {asn}")
+        lines.append(f"   router-id {l0}")
+        lines.append("   no bgp default ipv4-unicast")
+        for nb in neighbours:
+            lines.append(f"   neighbor {nb['peer_p2p_ip']} remote-as {plan['asns'][nb['peer']]}")
+            lines.append(f"   neighbor {nb['peer_p2p_ip']} description {nb['interface']} -> {nb['peer']}")
+        lines.append("   address-family ipv4")
+        for nb in neighbours:
+            lines.append(f"      neighbor {nb['peer_p2p_ip']} activate")
+        lines.append(f"      maximum-paths {cfg.get('maximum_paths', 1)}")
+        lines.append(f"   network {l0}/32")
+        if l1:
+            lines.append(f"   network {l1}/32")
+        narration.append(
+            f"eBGP AS {asn}, router-id {l0}; IPv4 /31 neighbours by address, "
+            f"maximum-paths {cfg.get('maximum_paths', 1)}; advertising {l0}/32"
+            + (f" and {l1}/32" if l1 else "")
+        )
     else:  # pragma: no cover - argparse restricts the choice
         raise SystemExit(f"Unknown mode: {mode}")
+    narration.append(
+        f"IP MTU {mtu} on all {len(neighbours)} link interfaces "
+        "(EOS routed-interface default is 1500)"
+    )
     return lines, narration
 
 
@@ -271,9 +312,9 @@ def prompt(question: str, default: bool = True) -> bool:
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Guided underlay build for arista-dc-vxlan-base (OSPF /31 or eBGP unnumbered)."
+        description="Guided underlay build for arista-dc-vxlan-base (OSPF /31, eBGP unnumbered, or eBGP /31)."
     )
-    parser.add_argument("--mode", required=True, choices=["ospf", "ebgp"],
+    parser.add_argument("--mode", required=True, choices=["ospf", "ebgp", "ebgp31"],
                         help="Underlay variant to build.")
     parser.add_argument("--plan", default=None, help="Path to addressing-plan.yml.")
     parser.add_argument("--lab", default="arista-dc-vxlan-base", help="Containerlab lab name.")
@@ -344,7 +385,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"    ERROR applying to {node}: {exc}")
 
     if hosts:
-        print("\n--- Hosts (Loopback0 on lo; both modes) ---")
+        print("\n--- Hosts (Loopback0 on lo; all modes) ---")
         for index, node in enumerate(hosts, 1):
             ip = plan["loopback0"][node]
             print(f"\n[{index}/{len(hosts)}] {node} ({mgmt.get(node, 'dry-run')})")

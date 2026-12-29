@@ -1,16 +1,26 @@
 # Underlay Options (`arista-dc-vxlan-base`)
 
-Two interchangeable underlay designs, both built by one guided script from [`addressing-plan.yml`](addressing-plan.yml):
+Three interchangeable underlay designs, all built by one guided script from [`addressing-plan.yml`](addressing-plan.yml):
 
 ```bash
-uv run underlay --mode ospf --dry-run   # narrate + print config, change nothing
-uv run underlay --mode ospf             # guided: confirm, apply, verify per device
-uv run underlay --mode ebgp --yes       # apply everything, no prompts
+uv run underlay --mode ospf --dry-run    # narrate + print config, change nothing
+uv run underlay --mode ospf              # guided: confirm, apply, verify per device
+uv run underlay --mode ebgp31 --yes      # apply everything, no prompts
+uv run underlay --mode ebgp --yes        # unnumbered eBGP, apply everything
 ```
 
 The script discovers management IPs with `clab inspect`, walks device by device (spines, leaves, borders, externals), narrates each step, shows the config, applies it with Netmiko, writes memory, and runs a verification `show` before moving on. Hosts are not configured. Their Loopback0 addresses (`10.0.0.33` to `.38`) are reserved for possible future VXLAN host-to-host use. Use `--configure-hosts` to set them on `lo` anyway.
 
-Shared by both variants: Loopback0/Loopback1 addressing, router IDs from Loopback0, MLAG peer links and leaf↔host links unnumbered, `maximum-paths 2` / ECMP where applicable, and the per-device private ASNs (`65000 + Loopback0 last octet`).
+Shared by all variants: Loopback0/Loopback1 addressing, router IDs from Loopback0, MLAG peer links and leaf↔host links unnumbered, `maximum-paths 2` / ECMP where applicable, IP MTU 9214 on every routed link interface (the topology veths are already 9214, but EOS routed interfaces default to an IP MTU of 1500), and the per-device private ASNs (`65000 + Loopback0 last octet`).
+
+## Not in the underlay: HER and IP multicast
+
+The underlay job is L3 unicast reachability to Loopback0 and Loopback1, plus MTU headroom for VXLAN. Head-end replication (HER) and IP multicast are overlay decisions, made on the leaves as VTEPs:
+
+- **HER** replicates broadcast, unknown-unicast and multicast (BUM) traffic at the ingress VTEP to every remote VTEP. No IP multicast is needed anywhere.
+- **Flood-and-learn** forwards BUM traffic to a multicast group instead. That would need underlay multicast (PIM and a rendezvous point), which none of the three variants configures.
+
+Neither belongs in `underlay.py`. The overlay recommendation is HER (see [overlay-options.md](overlay-options.md)), so the underlay stays unicast-only.
 
 ## Option A. OSPF area 0 with /31 links (recommended starting point)
 
@@ -23,6 +33,7 @@ Example (spine1, OSPF):
 ```
 interface Ethernet1
    no switchport
+   mtu 9214
    ip address 10.1.1.0/31
    ip ospf 1 area 0.0.0.0
 !
@@ -31,6 +42,47 @@ router ospf 1
    passive-interface default
    no passive-interface Ethernet1
    maximum-paths 2
+```
+
+
+Diagram (underlay only). MLAG peer links and host links carry no underlay protocol and are omitted.
+
+```mermaid
+flowchart TB
+    %% Option A: OSPF area 0.0.0.0, /31 links
+    subgraph Spines ["Spines"]
+        spine1["spine1<br/>LO0 10.0.0.1 (router-id)"]
+        spine2["spine2<br/>LO0 10.0.0.2 (router-id)"]
+    end
+    subgraph Leaves ["Leaves"]
+        leaf1["leaf1<br/>LO0 10.0.0.11 (router-id)"]
+        leaf2["leaf2<br/>LO0 10.0.0.12 (router-id)"]
+        leaf3["leaf3<br/>LO0 10.0.0.13 (router-id)"]
+        leaf4["leaf4<br/>LO0 10.0.0.14 (router-id)"]
+    end
+    subgraph Borders_externals ["Borders and externals"]
+        border1["border1<br/>LO0 10.0.0.21 (router-id)"]
+        border2["border2<br/>LO0 10.0.0.22 (router-id)"]
+        external1["external1<br/>LO0 10.0.0.61 (router-id)"]
+        external2["external2<br/>LO0 10.0.0.62 (router-id)"]
+    end
+
+    spine1 -- "Et1 10.1.1.0/31 - Et3 10.1.1.1/31" --> leaf1
+    spine1 -- "Et2 10.1.2.0/31 - Et3 10.1.2.1/31" --> leaf2
+    spine2 -- "Et1 10.1.1.2/31 - Et4 10.1.1.3/31" --> leaf1
+    spine2 -- "Et2 10.1.2.2/31 - Et4 10.1.2.3/31" --> leaf2
+    spine1 -- "Et3 10.1.3.0/31 - Et3 10.1.3.1/31" --> leaf3
+    spine1 -- "Et4 10.1.4.0/31 - Et3 10.1.4.1/31" --> leaf4
+    spine2 -- "Et3 10.1.3.2/31 - Et4 10.1.3.3/31" --> leaf3
+    spine2 -- "Et4 10.1.4.2/31 - Et4 10.1.4.3/31" --> leaf4
+    spine1 -- "Et5 10.2.1.0/31 - Et3 10.2.1.1/31" --> border1
+    spine1 -- "Et6 10.2.2.0/31 - Et3 10.2.2.1/31" --> border2
+    spine2 -- "Et5 10.2.1.2/31 - Et4 10.2.1.3/31" --> border1
+    spine2 -- "Et6 10.2.2.2/31 - Et4 10.2.2.3/31" --> border2
+    border1 -- "Et1 10.3.1.0/31 - Et1 10.3.1.1/31" --> external1
+    border1 -- "Et2 10.3.2.0/31 - Et1 10.3.2.1/31" --> external2
+    border2 -- "Et1 10.3.1.2/31 - Et2 10.3.1.3/31" --> external1
+    border2 -- "Et2 10.3.2.2/31 - Et2 10.3.2.3/31" --> external2
 ```
 
 ## Option B. eBGP unnumbered (IPv6 link-locals)
@@ -44,6 +96,7 @@ Example (spine1, eBGP unnumbered):
 ipv6 unicast-routing
 interface Ethernet1
    no switchport
+   mtu 9214
    ipv6 enable
 !
 router bgp 65001
@@ -62,17 +115,125 @@ router bgp 65001
 
 Note: EOS requires a peer group for interface neighbours, and IPv6 routing must be enabled even though no global IPv6 addressing is used. The link-locals are the transport. This is the fiddliest part of the variant; the script generates it, but read the generated config in `--dry-run` before applying.
 
+
+Diagram (underlay only). No IPv4 addresses on link interfaces. MLAG peer links and host links carry no underlay protocol and are omitted.
+
+```mermaid
+flowchart TB
+    %% Option B: eBGP unnumbered, IPv6 link-locals
+    subgraph Spines ["Spines"]
+        spine1["spine1<br/>LO0 10.0.0.1<br/>AS 65001"]
+        spine2["spine2<br/>LO0 10.0.0.2<br/>AS 65002"]
+    end
+    subgraph Leaves ["Leaves"]
+        leaf1["leaf1<br/>LO0 10.0.0.11<br/>AS 65011"]
+        leaf2["leaf2<br/>LO0 10.0.0.12<br/>AS 65012"]
+        leaf3["leaf3<br/>LO0 10.0.0.13<br/>AS 65013"]
+        leaf4["leaf4<br/>LO0 10.0.0.14<br/>AS 65014"]
+    end
+    subgraph Borders_externals ["Borders and externals"]
+        border1["border1<br/>LO0 10.0.0.21<br/>AS 65021"]
+        border2["border2<br/>LO0 10.0.0.22<br/>AS 65022"]
+        external1["external1<br/>LO0 10.0.0.61<br/>AS 65061"]
+        external2["external2<br/>LO0 10.0.0.62<br/>AS 65062"]
+    end
+
+    spine1 -- "Et1 fe80::%Et1 - Et3 fe80::%Et3 (AS 65001-65011)" --> leaf1
+    spine1 -- "Et2 fe80::%Et2 - Et3 fe80::%Et3 (AS 65001-65012)" --> leaf2
+    spine2 -- "Et1 fe80::%Et1 - Et4 fe80::%Et4 (AS 65002-65011)" --> leaf1
+    spine2 -- "Et2 fe80::%Et2 - Et4 fe80::%Et4 (AS 65002-65012)" --> leaf2
+    spine1 -- "Et3 fe80::%Et3 - Et3 fe80::%Et3 (AS 65001-65013)" --> leaf3
+    spine1 -- "Et4 fe80::%Et4 - Et3 fe80::%Et3 (AS 65001-65014)" --> leaf4
+    spine2 -- "Et3 fe80::%Et3 - Et4 fe80::%Et4 (AS 65002-65013)" --> leaf3
+    spine2 -- "Et4 fe80::%Et4 - Et4 fe80::%Et4 (AS 65002-65014)" --> leaf4
+    spine1 -- "Et5 fe80::%Et5 - Et3 fe80::%Et3 (AS 65001-65021)" --> border1
+    spine1 -- "Et6 fe80::%Et6 - Et3 fe80::%Et3 (AS 65001-65022)" --> border2
+    spine2 -- "Et5 fe80::%Et5 - Et4 fe80::%Et4 (AS 65002-65021)" --> border1
+    spine2 -- "Et6 fe80::%Et6 - Et4 fe80::%Et4 (AS 65002-65022)" --> border2
+    border1 -- "Et1 fe80::%Et1 - Et1 fe80::%Et1 (AS 65021-65061)" --> external1
+    border1 -- "Et2 fe80::%Et2 - Et1 fe80::%Et1 (AS 65021-65062)" --> external2
+    border2 -- "Et1 fe80::%Et1 - Et2 fe80::%Et2 (AS 65022-65061)" --> external1
+    border2 -- "Et2 fe80::%Et2 - Et2 fe80::%Et2 (AS 65022-65062)" --> external2
+```
+
+## Option C. eBGP over /31 links
+
+- Same `/31` addresses as the OSPF variant (`10.1/10.2/10.3` from the plan). Each link interface gets its `p2p_ip`, and neighbours are defined by peer IPv4 address (`neighbor <peer-ip> remote-as <ASN>`, activated in the IPv4 address family). No peer group, no IPv6.
+- Every switch has its own private ASN, so every session is eBGP, matching the EVPN control plane the overlay uses. Loopback0/Loopback1 are advertised as `/32` networks, `maximum-paths 2` gives ECMP across both spines.
+- **Why add it:** eBGP without the link-local discovery complexity of Option B. You get BGP everywhere plus pingable link addresses for troubleshooting, at the cost of keeping the `10.1/10.2/10.3` allocation in the plan.
+
+Example (spine1, eBGP /31):
+
+```
+interface Ethernet1
+   no switchport
+   mtu 9214
+   ip address 10.1.1.0/31
+!
+router bgp 65001
+   router-id 10.0.0.1
+   no bgp default ipv4-unicast
+   neighbor 10.1.1.1 remote-as 65011
+   neighbor 10.1.1.1 description Ethernet1 -> leaf1
+   address-family ipv4
+      neighbor 10.1.1.1 activate
+      maximum-paths 2
+   network 10.0.0.1/32
+   network 10.0.1.1/32
+```
+
+
+Diagram (underlay only). Same `/31` addresses as Option A, BGP sessions instead of OSPF. MLAG peer links and host links carry no underlay protocol and are omitted.
+
+```mermaid
+flowchart TB
+    %% Option C: eBGP over /31 links
+    subgraph Spines ["Spines"]
+        spine1["spine1<br/>LO0 10.0.0.1<br/>AS 65001"]
+        spine2["spine2<br/>LO0 10.0.0.2<br/>AS 65002"]
+    end
+    subgraph Leaves ["Leaves"]
+        leaf1["leaf1<br/>LO0 10.0.0.11<br/>AS 65011"]
+        leaf2["leaf2<br/>LO0 10.0.0.12<br/>AS 65012"]
+        leaf3["leaf3<br/>LO0 10.0.0.13<br/>AS 65013"]
+        leaf4["leaf4<br/>LO0 10.0.0.14<br/>AS 65014"]
+    end
+    subgraph Borders_externals ["Borders and externals"]
+        border1["border1<br/>LO0 10.0.0.21<br/>AS 65021"]
+        border2["border2<br/>LO0 10.0.0.22<br/>AS 65022"]
+        external1["external1<br/>LO0 10.0.0.61<br/>AS 65061"]
+        external2["external2<br/>LO0 10.0.0.62<br/>AS 65062"]
+    end
+
+    spine1 -- "Et1 10.1.1.0/31 - Et3 10.1.1.1/31 (AS 65001-65011)" --> leaf1
+    spine1 -- "Et2 10.1.2.0/31 - Et3 10.1.2.1/31 (AS 65001-65012)" --> leaf2
+    spine2 -- "Et1 10.1.1.2/31 - Et4 10.1.1.3/31 (AS 65002-65011)" --> leaf1
+    spine2 -- "Et2 10.1.2.2/31 - Et4 10.1.2.3/31 (AS 65002-65012)" --> leaf2
+    spine1 -- "Et3 10.1.3.0/31 - Et3 10.1.3.1/31 (AS 65001-65013)" --> leaf3
+    spine1 -- "Et4 10.1.4.0/31 - Et3 10.1.4.1/31 (AS 65001-65014)" --> leaf4
+    spine2 -- "Et3 10.1.3.2/31 - Et4 10.1.3.3/31 (AS 65002-65013)" --> leaf3
+    spine2 -- "Et4 10.1.4.2/31 - Et4 10.1.4.3/31 (AS 65002-65014)" --> leaf4
+    spine1 -- "Et5 10.2.1.0/31 - Et3 10.2.1.1/31 (AS 65001-65021)" --> border1
+    spine1 -- "Et6 10.2.2.0/31 - Et3 10.2.2.1/31 (AS 65001-65022)" --> border2
+    spine2 -- "Et5 10.2.1.2/31 - Et4 10.2.1.3/31 (AS 65002-65021)" --> border1
+    spine2 -- "Et6 10.2.2.2/31 - Et4 10.2.2.3/31 (AS 65002-65022)" --> border2
+    border1 -- "Et1 10.3.1.0/31 - Et1 10.3.1.1/31 (AS 65021-65061)" --> external1
+    border1 -- "Et2 10.3.2.0/31 - Et1 10.3.2.1/31 (AS 65021-65062)" --> external2
+    border2 -- "Et1 10.3.1.2/31 - Et2 10.3.1.3/31 (AS 65022-65061)" --> external1
+    border2 -- "Et2 10.3.2.2/31 - Et2 10.3.2.3/31 (AS 65022-65062)" --> external2
+```
+
 ## Comparison
 
-| | OSPF /31 | eBGP unnumbered |
-|---|---|---|
-| Link addressing | `/31` per link (`10.1/10.2/10.3`) | None (IPv6 link-locals only) |
-| Neighbour discovery | Hello packets | IPv6 router advertisements + static ASN per interface |
-| Adjacency check | `show ip ospf neighbor` (Full) | `show bgp summary` (Established) |
-| Route learning | LSAs, single area | BGP updates, per-device ASN |
-| ECMP | `maximum-paths 2` | Built in (equal-cost paths) |
-| Troubleshooting | `show ip route`, `show ip ospf database` | `show bgp ipv4 unicast`, `show ipv6 route`, `show ipv6 neighbors` |
-| Fit | Learning, debugging, simpler mental model | Production-like, no IP sprawl, matches EVPN eBGP control plane |
+| | OSPF /31 | eBGP /31 | eBGP unnumbered |
+|---|---|---|---|
+| Link addressing | `/31` per link (`10.1/10.2/10.3`) | `/31` per link (`10.1/10.2/10.3`) | None (IPv6 link-locals only) |
+| Neighbour discovery | Hello packets | Static neighbour by peer IPv4 address | IPv6 router advertisements + static ASN per interface |
+| Adjacency check | `show ip ospf neighbor` (Full) | `show bgp summary` (Established) | `show bgp summary` (Established) |
+| Route learning | LSAs, single area | BGP updates, per-device ASN | BGP updates, per-device ASN |
+| ECMP | `maximum-paths 2` | `maximum-paths 2` | Built in (equal-cost paths) |
+| Troubleshooting | `show ip route`, `show ip ospf database` | `show ip route`, `show bgp ipv4 unicast` | `show bgp ipv4 unicast`, `show ipv6 route`, `show ipv6 neighbors` |
+| Fit | Learning, debugging, simpler mental model | eBGP everywhere, pingable links, no IPv6 discovery | Production-like, no IP sprawl, matches EVPN eBGP control plane |
 
 ## Validation plan (per scenario)
 
@@ -81,13 +242,16 @@ A dedicated test/validation script per variant is planned. The build script come
 1. **Discovery:** `clab inspect --name arista-dc-vxlan-base` shows all 16 nodes `running` with management IPs.
 2. **Adjacencies.** Every switch reports its expected neighbours.
 - OSPF: all `Full`.
-- eBGP: all `Established` in the `UNDERLAY` peer group.
-3. **Loopback reachability (both variants).** Ping every switch Loopback0 and Loopback1 from every switch. Loopbacks are the only stable addresses in either variant, so this is the reachability proof for both.
-4. **ECMP.** From `border1`, `show ip route 10.0.0.11` shows two next hops, one via each spine, in both variants.
+- eBGP unnumbered: all `Established` in the `UNDERLAY` peer group.
+- eBGP /31: all `Established`, neighbours by peer IPv4 address.
+3. **Loopback reachability (all variants).** Ping every switch Loopback0 and Loopback1 from every switch. Loopbacks are the only stable addresses in all three variants, so this is the reachability proof for all of them.
+4. **ECMP.** From `border1`, `show ip route 10.0.0.11` shows two next hops, one via each spine, in all variants.
 5. **Variant-specific reachability:**
 - *OSPF:* also ping across a `/31` link directly (e.g. `10.1.1.1` from spine1) and confirm OSPF database consistency with `show ip ospf database | count`.
+- *eBGP /31:* also ping across a `/31` link directly (e.g. `10.1.1.1` from spine1).
 - *eBGP unnumbered:* there are **no link IPv4 addresses to ping**. Reachability across an unnumbered link is proven indirectly: ping the peer's Loopback0 and confirm the route's next hop is an IPv6 link-local (`fe80::…%EthernetX`) in `show ip route` / `show bgp ipv4 unicast`. Confirm IPv6 adjacency with `show ipv6 neighbors` on the link interface and that RA-based discovery found the peer (`show ipv6 nd ra interfaces`).
-6. **Negative check (eBGP).** `show ip interface brief` shows no IPv4 address on any underlay link interface. Only loopbacks.
-7. **Host check (only with `--configure-hosts`).** From each host itself, ping its own `lo` Loopback0 (`10.0.0.33` to `.38`) and confirm with `ip -o addr show dev lo`. The `lo` address is local only and is not reachable from the switches.
+6. **Negative check (eBGP unnumbered).** `show ip interface brief` shows no IPv4 address on any underlay link interface. Only loopbacks.
+7. **MTU.** `show interface EthernetX` shows IP MTU 9214 on every underlay link interface.
+8. **Host check (only with `--configure-hosts`).** From each host itself, ping its own `lo` Loopback0 (`10.0.0.33` to `.38`) and confirm with `ip -o addr show dev lo`. The `lo` address is local only and is not reachable from the switches.
 
 Persist a validated build with `clab save` before destroying or reconfiguring.

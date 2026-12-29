@@ -141,20 +141,23 @@ Fabric IP addresses/routes, VLANs and gateways are your design to add, the topol
 
 The base topology boots unconfigured. The design docs and build script in this repo build the underlay and overlay on top of it.
 
+**Clone the repo first if you want to build or verify the underlay.** Deploying from the URL is enough for the bare topology, but the build and verification work needs the scripts and docs in a local working copy. Clone into `github-remote/arista-dc-vxlan-base/` (see [Deploy, from a local clone](#from-a-local-clone)), then run `uv sync` from the clone root. The scripts live in `src/arista_dc_lab_vxlan_base_topology/underlay.py`, exposed as the `underlay` command by `pyproject.toml`, and read `addressing-plan.yml` from the repo root. Validation scripts per variant are planned and not built yet.
+
 - [`addressing-plan.yml`](addressing-plan.yml): source of truth for every loopback, link, ASN, tenant, VLAN and VNI.
 - [`addressing-and-numbering-plan.md`](addressing-and-numbering-plan.md): how the numbering reads at a glance.
-- [`underlay-options.md`](underlay-options.md): two underlay variants. Option A is OSPF area 0 on `/31` links. Option B is unnumbered eBGP over IPv6 link-locals.
+- [`underlay-options.md`](underlay-options.md): three underlay variants, each with a Mermaid diagram. Option A is OSPF area 0 on `/31` links. Option B is unnumbered eBGP over IPv6 link-locals. Option C is eBGP over `/31` links.
 - [`overlay-options.md`](overlay-options.md): VXLAN/EVPN overlay design. Two tenants, three VLANs each, one L3VNI per tenant.
 
 Build the underlay from the repo root after `uv sync`:
 
 ```bash
-uv run underlay --mode ospf --dry-run   # narrate and print config, change nothing
-uv run underlay --mode ospf             # guided: confirm, apply, verify per device
-uv run underlay --mode ebgp --yes       # apply everything, no prompts
+uv run underlay --mode ospf --dry-run    # narrate and print config, change nothing
+uv run underlay --mode ospf              # guided: confirm, apply, verify per device
+uv run underlay --mode ebgp31 --yes      # apply everything, no prompts
+uv run underlay --mode ebgp --yes        # unnumbered eBGP, apply everything
 ```
 
-The script discovers management IPs with `clab inspect` at run time. Hosts are not configured. Their Loopback0 addresses `.33` to `.38` stay reserved for possible future VXLAN host-to-host use. Use `--configure-hosts` to set them on `lo` anyway. Validation scripts per variant are planned and not built yet.
+The script discovers management IPs with `clab inspect` at run time. Hosts are not configured. Their Loopback0 addresses `.33` to `.38` stay reserved for possible future VXLAN host-to-host use. Use `--configure-hosts` to set them on `lo` anyway.
 
 ## Repository layout
 
@@ -177,4 +180,4 @@ The script discovers management IPs with `clab inspect` at run time. Hosts are n
 
 ## Status
 
-The base topology deploys from the repository URL. The underlay build script passes dry-run checks for both modes. A live underlay apply and the per-variant validation scripts are still pending.
+The base topology deploys from the repository URL. The underlay build script passes dry-run checks for all three modes. A live underlay apply and the per-variant validation scripts are still pending.

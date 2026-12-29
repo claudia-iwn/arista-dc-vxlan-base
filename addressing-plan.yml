@@ -10,9 +10,10 @@
 #     .61-.62 externals. Loopback1 repeats the same last octet in
 #     10.0.1.0/24 (spine/leaf/border only).
 #   * ASNs are 65000 + the Loopback0 last octet (private range).
-#   * P2P link addresses (OSPF /31 variant only) use 10.1/10.2/10.3
-#     by link class. Within each pair, the first-named device takes
-#     the even host bit and the second-named device the odd one.
+#   * P2P link addresses (OSPF and eBGP /31 variants only) use
+#     10.1/10.2/10.3 by link class. Within each pair, the first-named
+#     device takes the even host bit and the second-named device the
+#     odd one.
 #   * Switch interface names use EOS names (Ethernet1 == topology eth1).
 #     Host interfaces keep Linux names (eth1, eth2, bond0, lo).
 #   * Management IPs are NOT in this plan: containerlab/Docker assign
@@ -69,6 +70,9 @@ asns:
   external2: 65062
 
 underlay:
+  mtu: 9214                 # IP MTU on every routed link interface.
+                            # EOS routed interfaces default to 1500;
+                            # the topology veths are already 9214.
   ospf:
     process: 1
     area: 0.0.0.0          # single area zero
@@ -78,83 +82,88 @@ underlay:
     peer_group: UNDERLAY   # interface EBGP over IPv6 link-locals
     # Interfaces carry no IPv4 address; sessions use IPv6 LLA with
     # IPv4 next hops via RFC 8950 (next-hop address-family ipv6).
+  ebgp31:
+    prefix_length: 31      # point-to-point links only, same p2p_ip
+                           # addresses as the OSPF variant
+    maximum_paths: 2       # ECMP across both spines
 
 # Switch-to-switch links that carry the underlay protocol.
-# ospf_ip is the address for that endpoint in the OSPF /31 variant;
-# the eBGP variant leaves these interfaces unnumbered (IPv6 only).
+# p2p_ip is the address for that endpoint in the OSPF /31 and
+# eBGP /31 variants; the unnumbered eBGP variant leaves these
+# interfaces unnumbered (IPv6 only).
 links:
   # Spine <-> leaf: 10.1.<leaf#>.{0,1} = spine1, {2,3} = spine2.
   - name: spine1-leaf1
     endpoints:
-      - { node: spine1, interface: Ethernet1, ospf_ip: 10.1.1.0 }
-      - { node: leaf1, interface: Ethernet3, ospf_ip: 10.1.1.1 }
+      - { node: spine1, interface: Ethernet1, p2p_ip: 10.1.1.0 }
+      - { node: leaf1, interface: Ethernet3, p2p_ip: 10.1.1.1 }
   - name: spine1-leaf2
     endpoints:
-      - { node: spine1, interface: Ethernet2, ospf_ip: 10.1.2.0 }
-      - { node: leaf2, interface: Ethernet3, ospf_ip: 10.1.2.1 }
+      - { node: spine1, interface: Ethernet2, p2p_ip: 10.1.2.0 }
+      - { node: leaf2, interface: Ethernet3, p2p_ip: 10.1.2.1 }
   - name: spine2-leaf1
     endpoints:
-      - { node: spine2, interface: Ethernet1, ospf_ip: 10.1.1.2 }
-      - { node: leaf1, interface: Ethernet4, ospf_ip: 10.1.1.3 }
+      - { node: spine2, interface: Ethernet1, p2p_ip: 10.1.1.2 }
+      - { node: leaf1, interface: Ethernet4, p2p_ip: 10.1.1.3 }
   - name: spine2-leaf2
     endpoints:
-      - { node: spine2, interface: Ethernet2, ospf_ip: 10.1.2.2 }
-      - { node: leaf2, interface: Ethernet4, ospf_ip: 10.1.2.3 }
+      - { node: spine2, interface: Ethernet2, p2p_ip: 10.1.2.2 }
+      - { node: leaf2, interface: Ethernet4, p2p_ip: 10.1.2.3 }
   - name: spine1-leaf3
     endpoints:
-      - { node: spine1, interface: Ethernet3, ospf_ip: 10.1.3.0 }
-      - { node: leaf3, interface: Ethernet3, ospf_ip: 10.1.3.1 }
+      - { node: spine1, interface: Ethernet3, p2p_ip: 10.1.3.0 }
+      - { node: leaf3, interface: Ethernet3, p2p_ip: 10.1.3.1 }
   - name: spine1-leaf4
     endpoints:
-      - { node: spine1, interface: Ethernet4, ospf_ip: 10.1.4.0 }
-      - { node: leaf4, interface: Ethernet3, ospf_ip: 10.1.4.1 }
+      - { node: spine1, interface: Ethernet4, p2p_ip: 10.1.4.0 }
+      - { node: leaf4, interface: Ethernet3, p2p_ip: 10.1.4.1 }
   - name: spine2-leaf3
     endpoints:
-      - { node: spine2, interface: Ethernet3, ospf_ip: 10.1.3.2 }
-      - { node: leaf3, interface: Ethernet4, ospf_ip: 10.1.3.3 }
+      - { node: spine2, interface: Ethernet3, p2p_ip: 10.1.3.2 }
+      - { node: leaf3, interface: Ethernet4, p2p_ip: 10.1.3.3 }
   - name: spine2-leaf4
     endpoints:
-      - { node: spine2, interface: Ethernet4, ospf_ip: 10.1.4.2 }
-      - { node: leaf4, interface: Ethernet4, ospf_ip: 10.1.4.3 }
+      - { node: spine2, interface: Ethernet4, p2p_ip: 10.1.4.2 }
+      - { node: leaf4, interface: Ethernet4, p2p_ip: 10.1.4.3 }
 
   # Spine <-> border: 10.2.<border#>.{0,1} = spine1, {2,3} = spine2.
   - name: spine1-border1
     endpoints:
-      - { node: spine1, interface: Ethernet5, ospf_ip: 10.2.1.0 }
-      - { node: border1, interface: Ethernet3, ospf_ip: 10.2.1.1 }
+      - { node: spine1, interface: Ethernet5, p2p_ip: 10.2.1.0 }
+      - { node: border1, interface: Ethernet3, p2p_ip: 10.2.1.1 }
   - name: spine1-border2
     endpoints:
-      - { node: spine1, interface: Ethernet6, ospf_ip: 10.2.2.0 }
-      - { node: border2, interface: Ethernet3, ospf_ip: 10.2.2.1 }
+      - { node: spine1, interface: Ethernet6, p2p_ip: 10.2.2.0 }
+      - { node: border2, interface: Ethernet3, p2p_ip: 10.2.2.1 }
   - name: spine2-border1
     endpoints:
-      - { node: spine2, interface: Ethernet5, ospf_ip: 10.2.1.2 }
-      - { node: border1, interface: Ethernet4, ospf_ip: 10.2.1.3 }
+      - { node: spine2, interface: Ethernet5, p2p_ip: 10.2.1.2 }
+      - { node: border1, interface: Ethernet4, p2p_ip: 10.2.1.3 }
   - name: spine2-border2
     endpoints:
-      - { node: spine2, interface: Ethernet6, ospf_ip: 10.2.2.2 }
-      - { node: border2, interface: Ethernet4, ospf_ip: 10.2.2.3 }
+      - { node: spine2, interface: Ethernet6, p2p_ip: 10.2.2.2 }
+      - { node: border2, interface: Ethernet4, p2p_ip: 10.2.2.3 }
 
   # Border <-> external: 10.3.<external#>.{0,1} = border1, {2,3} = border2.
   - name: border1-external1
     endpoints:
-      - { node: border1, interface: Ethernet1, ospf_ip: 10.3.1.0 }
-      - { node: external1, interface: Ethernet1, ospf_ip: 10.3.1.1 }
+      - { node: border1, interface: Ethernet1, p2p_ip: 10.3.1.0 }
+      - { node: external1, interface: Ethernet1, p2p_ip: 10.3.1.1 }
   - name: border1-external2
     endpoints:
-      - { node: border1, interface: Ethernet2, ospf_ip: 10.3.2.0 }
-      - { node: external2, interface: Ethernet1, ospf_ip: 10.3.2.1 }
+      - { node: border1, interface: Ethernet2, p2p_ip: 10.3.2.0 }
+      - { node: external2, interface: Ethernet1, p2p_ip: 10.3.2.1 }
   - name: border2-external1
     endpoints:
-      - { node: border2, interface: Ethernet1, ospf_ip: 10.3.1.2 }
-      - { node: external1, interface: Ethernet2, ospf_ip: 10.3.1.3 }
+      - { node: border2, interface: Ethernet1, p2p_ip: 10.3.1.2 }
+      - { node: external1, interface: Ethernet2, p2p_ip: 10.3.1.3 }
   - name: border2-external2
     endpoints:
-      - { node: border2, interface: Ethernet2, ospf_ip: 10.3.2.2 }
-      - { node: external2, interface: Ethernet2, ospf_ip: 10.3.2.3 }
+      - { node: border2, interface: Ethernet2, p2p_ip: 10.3.2.2 }
+      - { node: external2, interface: Ethernet2, p2p_ip: 10.3.2.3 }
 
 # MLAG peer links: Layer 2 only. No IP address, no underlay protocol
-# in either variant. Documented here so the plan is complete.
+# in any variant. Documented here so the plan is complete.
 peer_links:
   - { name: leaf1-leaf2 peer link, a: leaf1/Ethernet6, b: leaf2/Ethernet6 }
   - { name: leaf1-leaf2 peer link, a: leaf1/Ethernet7, b: leaf2/Ethernet7 }

@@ -64,7 +64,7 @@ Example: `10.1.3.3` = leaf3's side of the spine2↔leaf3 link (`Ethernet4` on bo
 
 ## Links that are never numbered
 
-- **Leaf peer links** (`Ethernet6`/`Ethernet7` between MLAG pairs): Layer 2 only, MLAG peer link. No IP, no underlay protocol, in either variant.
+- **Leaf peer links** (`Ethernet6`/`Ethernet7` between MLAG pairs): Layer 2 only, MLAG peer link. No IP, no underlay protocol, in any variant.
 - **Leaf ↔ host links** (leaf `Ethernet1`/`Ethernet5` ↔ host `eth1`/`eth2`/`bond0`): unaddressed in the underlay. Hosts are addressed in the overlay phase from the tenant VLAN subnets.
 
 ## Management addressing (deliberately dynamic)

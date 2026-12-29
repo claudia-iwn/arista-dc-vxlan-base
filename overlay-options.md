@@ -1,6 +1,6 @@
 # Overlay Options (`arista-dc-vxlan-base`)
 
-Design only. No overlay build script yet. This document records the decisions the overlay phase will implement on top of either underlay variant ([underlay-options.md](underlay-options.md)). Numbering comes from [`addressing-plan.yml`](addressing-plan.yml) and [addressing-and-numbering-plan.md](addressing-and-numbering-plan.md).
+Design only. No overlay build script yet. This document records the decisions the overlay phase will implement on top of any underlay variant ([underlay-options.md](underlay-options.md)). Numbering comes from [`addressing-plan.yml`](addressing-plan.yml) and [addressing-and-numbering-plan.md](addressing-and-numbering-plan.md).
 
 ## Recommended design: VXLAN/EVPN, leaf as VTEP and gateway
 
@@ -20,7 +20,7 @@ Design only. No overlay build script yet. This document records the decisions th
 - **Control plane: EVPN**, eBGP between leaves (spine as route reflector is not needed at this scale. Direct leaf-to-leaf eBGP sessions over the underlay are fine for 4 leaves; revisit if the fabric grows). Leaves reuse their underlay ASN. RD = `Loopback1:<VNI>`; RT import/export = `<tenant-id>:<VLAN>` (e.g. `1:101`), so tenant-a's three VLANs share a tenant boundary and tenant-b is isolated by its RT.
 - **No inter-tenant routing by default.** Tenant-a and tenant-b do not route to each other; both reach `external1`/`external2` via the borders. Add an explicit inter-tenant policy only if a use case appears.
 - **MLAG** on leaf pairs (1+2, 3+4) over the unnumbered peer links (Ethernet6/7). Dual-homed hosts (`mlag-host`, `mlag-host2`) bond `eth1`/`eth2` in LACP mode 802.3ad to both leaves of the pair; single-homed hosts attach to one leaf. MLAG peer keepalive uses the management network (no dedicated peer-link IP needed).
-- **Data plane:** head-end replication / flood-and-learn for BUM traffic, ARP suppression via EVPN Type-2 routes, symmetric routing. The gateway is the SVI `.1`, not the VTEP Loopback1. Loopback1 stays transport-only. Keep `maximum-paths 2` underlay ECMP so VXLAN packets can traverse either spine.
+- **Data plane:** head-end replication for BUM traffic, ARP suppression via EVPN Type-2 routes, symmetric routing. The ingress VTEP replicates BUM packets to the remote VTEPs, so no IP multicast or rendezvous point is needed in the underlay. Flood-and-learn is the alternative, but it would require underlay multicast, so do not switch to it without adding PIM/RP. The gateway is the SVI `.1`, not the VTEP Loopback1. Loopback1 stays transport-only. Keep `maximum-paths 2` underlay ECMP so VXLAN packets can traverse either spine.
 
 ## Alternative (not recommended for this lab)
 
