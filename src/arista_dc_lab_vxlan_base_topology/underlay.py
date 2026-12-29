@@ -308,6 +308,12 @@ def build_switch_config(
         lines.append("   address-family ipv4")
         lines.append(f"      neighbor {pg} activate")
         lines.append(f"      neighbor {pg} next-hop address-family ipv6 originate")
+        # Without this, BGP keeps one best path per prefix and the RIB
+        # installs a single next hop even when two equal-cost paths
+        # (via both spines) exist.
+        lines.append(
+            f"      maximum-paths {plan['underlay']['ebgp-unnumbered'].get('maximum_paths', 1)}"
+        )
         # `network` belongs to an address family. It must stay inside
         # address-family ipv4: after `address-family ipv6` the same
         # line is parsed as an IPv6 network and EOS rejects the IPv4

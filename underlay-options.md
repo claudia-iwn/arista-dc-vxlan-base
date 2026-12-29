@@ -115,6 +115,7 @@ router bgp 65001
    address-family ipv4
       neighbor UNDERLAY activate
       neighbor UNDERLAY next-hop address-family ipv6 originate
+      maximum-paths 2
       network 10.0.0.1/32
       network 10.0.1.1/32
    address-family ipv6

@@ -84,6 +84,7 @@ underlay:
     maximum_paths: 2       # ECMP across both spines
   ebgp-unnumbered:
     peer_group: UNDERLAY   # interface EBGP over IPv6 link-locals
+    maximum_paths: 2       # ECMP across both spines
     # Interfaces carry no IPv4 address; sessions use IPv6 LLA with
     # IPv4 next hops via RFC 8950 (next-hop address-family ipv6).
 
