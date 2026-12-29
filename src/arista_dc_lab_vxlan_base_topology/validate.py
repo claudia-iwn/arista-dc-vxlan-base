@@ -169,15 +169,27 @@ def parse_bgp_summary(
     """Parse `show bgp summary` (EOS 4.37 format).
 
     Returns (router-id, local AS, {neighbour IP: {as, state}}). The
-    header reads `Router identifier <ip>, local AS number <asn>`. A
-    neighbour row is:
+    header reads `Router identifier <ip>, local AS number <asn>` in
+    both formats. The row shape depends on terminal width:
+
+    Narrow (interactive SSH, `terminal width` default):
 
         [Description ...] Neighbor V AS MsgRcvd MsgSent InQ OutQ
         Up/Down State PfxRcd PfxAcc PfxAdv
 
     so the IP may not be the first token (the `description` lines in
-    the generated config put one there). The State column is the
+    the generated config put one there) and the State column is the
     ninth token after the IP; `Estab` means Established.
+
+    Wide (`terminal width 511`, which Netmiko sets in
+    `session_preparation`):
+
+        Neighbor AS Session State AFI/SAFI AFI/SAFI State
+        NLRI Rcd NLRI Acc NLRI Adv
+
+    so the AS is the second token after the IP and the State column
+    is the third. The wide header carries `Session State`, which
+    selects this layout.
     """
     header = re.search(
         r"Router identifier\s+(\d+\.\d+\.\d+\.\d+),\s*local AS number\s+(\d+)",
@@ -185,11 +197,24 @@ def parse_bgp_summary(
     )
     router_id = header.group(1) if header else None
     local_as = int(header.group(2)) if header else None
+    wide = "Session State" in text
     neighbours: dict[str, dict[str, str]] = {}
     ip = re.compile(r"^\d+\.\d+\.\d+\.\d+$")
     for line in text.splitlines():
         tokens = line.split()
         start = next((i for i, t in enumerate(tokens) if ip.match(t)), None)
+        if wide:
+            # Need IP, AS, State. Trailing NLRI columns may be
+            # omitted for neighbours that have never connected.
+            if start is None or len(tokens) - start < 3:
+                continue
+            if not tokens[start + 1].isdigit():
+                continue
+            neighbours[tokens[start]] = {
+                "as": tokens[start + 1],
+                "state": tokens[start + 2],
+            }
+            continue
         # Need only up to the State column (start + 8). Trailing
         # PfxRcd/PfxAcc/PfxAdv columns may be omitted for neighbours
         # that have never connected, and requiring them dropped those
