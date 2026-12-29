@@ -164,14 +164,24 @@ for short commands — a bare `clab deploy`/`destroy` run from the parent
 directory fails with "no topology files found", exactly as with the
 `clab-via-remote` lab.
 
+`inspect` is the exception: a bare `clab inspect` only works when the
+current directory contains a `*.clab.yml` (it fails with "No topology
+files matching the pattern *.clab.yml or *.clab.yaml found." from
+anywhere else). To inspect this lab from anywhere, select it by name
+or list all labs instead:
+
+```bash
+clab inspect --name arista-dc-vxlan-base   # this lab, from anywhere
+clab inspect --all                          # every lab on the host
+```
+
 ```bash
 cd ~/containerlab/github-remote/arista-dc-vxlan-base
-clab inspect
-clab inspect --all          # from anywhere
-clab destroy -y             # this lab only
-clab destroy -a -y          # all labs (does not remove lab directories)
+clab inspect                                # also works from the clone root
+clab destroy -y                             # this lab only
+clab destroy -a -y                          # all labs (does not remove lab directories)
 clab deploy -t https://github.com/claudia-iwn/arista-dc-vxlan-base --reconfigure
-                            # clean redeploy from the remote (wipes saved configs)
+                                            # clean redeploy from the remote (wipes saved configs)
 ```
 
 To configure and keep switch state: configure via the EOS CLI (SSH
