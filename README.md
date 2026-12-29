@@ -158,7 +158,7 @@ The base topology boots unconfigured. The design docs and build script in this r
 - [`addressing-plan.yml`](addressing-plan.yml): source of truth for every loopback, link, ASN, tenant, VLAN and VNI.
 - [`addressing-and-numbering-plan.md`](addressing-and-numbering-plan.md): how the numbering reads at a glance.
 - [`underlay-options.md`](underlay-options.md): three underlay variants, each with a Mermaid diagram. Option A is OSPF area 0 on `/31` links (`--mode ospf`). Option B is unnumbered eBGP over IPv6 link-locals (`--mode ebgp-unnumbered`). Option C is eBGP over `/31` links (`--mode ebgp`).
-- [`overlay-options.md`](overlay-options.md): VXLAN/EVPN overlay design. Two tenants, three VLANs each, one L3VNI per tenant.
+- [`overlay-options.md`](overlay-options.md): overlay design. The top of the file records phase 1 (single tenant, L2-only VXLAN, static HER flood list, MLAG); the recommended end-state design below it is VXLAN/EVPN with two tenants, three VLANs each, one L3VNI per tenant.
 
 Build the underlay from the repo root after `uv sync`:
 
@@ -200,4 +200,4 @@ The script discovers management IPs with `clab inspect` at run time. Hosts are n
 
 ## Status
 
-The base topology deploys from the repository URL. The underlay build script passes dry-run checks for all three modes, and a live OSPF apply was verified (`external2` `FULL` to both borders). The OSPF validation script is built and mock-tested; a full-fabric validation run is pending. Validation scripts for the eBGP variants are still planned.
+The base topology deploys from the repository URL. The underlay build script passes dry-run checks for all three modes. A live OSPF apply was verified (`external2` `FULL` to both borders); the OSPF validation script is built and mock-tested, with a full-fabric validation run pending. The eBGP `/31` underlay (`underlay --mode ebgp`) is live-validated end to end: `validate --mode ebgp` passes every check. Validation for eBGP unnumbered is still planned. Overlay phase 1 (single tenant, VLANs 101–103, L2-only VXLAN, static HER flood list, MLAG) is designed in [overlay-options.md](overlay-options.md); its build script is the next step.
