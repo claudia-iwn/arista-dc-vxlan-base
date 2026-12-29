@@ -59,6 +59,43 @@ SWITCH_PASSWORD = "admin"
 HOST_USERNAME = "admin"
 HOST_PASSWORD = "admin"
 
+# One short summary per mode, printed in the run summary. Describes what
+# the build sets up and what overlay builds can sit on top of it.
+MODE_SUMMARIES: dict[str, str] = {
+    "ospf": (
+        "OSPF area 0.0.0.0 runs on every /31 point-to-point link between spines, "
+        "leaves, borders, and externals, with Loopback0 as router-id and loopbacks "
+        "advertised passively, plus maximum-paths 2 for ECMP across both spines and "
+        "IP MTU 9214 on every link. This build is transport only, so there is no "
+        "VXLAN, EVPN, MLAG, or tenant addressing yet. From here you can add static "
+        "HER for BUM without a control plane, HER with EVPN for ARP suppression and "
+        "learned MACs, or VXLAN for one tenant, multiple tenants, or no tenant "
+        "separation, where a no-tenant build drops tenant boundaries and per-tenant "
+        "L3VNIs and leaves every VLAN in one flat L2 domain."
+    ),
+    "ebgp": (
+        "eBGP runs on every /31 point-to-point link with a unique ASN per switch, "
+        "Loopback0 and Loopback1 advertised as /32 networks, maximum-paths 2 for "
+        "ECMP across both spines, and IP MTU 9214 on every link. This build is "
+        "transport only, so there is no VXLAN, EVPN, MLAG, or tenant addressing yet. "
+        "From here you can add static HER for BUM without a control plane, HER with "
+        "EVPN for ARP suppression and learned MACs, or VXLAN for one tenant, multiple "
+        "tenants, or no tenant separation, where a no-tenant build drops tenant "
+        "boundaries and per-tenant L3VNIs and leaves every VLAN in one flat L2 domain."
+    ),
+    "ebgp-unnumbered": (
+        "eBGP runs over IPv6 link-locals on every link interface through the "
+        "UNDERLAY peer group, with no IPv4 address on any link interface, Loopback0 "
+        "and Loopback1 advertised as /32 networks, and IP MTU 9214 on every link. "
+        "This build is transport only, so there is no VXLAN, EVPN, MLAG, or tenant "
+        "addressing yet. From here you can add static HER for BUM without a control "
+        "plane, HER with EVPN for ARP suppression and learned MACs, or VXLAN for one "
+        "tenant, multiple tenants, or no tenant separation, where a no-tenant build "
+        "drops tenant boundaries and per-tenant L3VNIs and leaves every VLAN in one "
+        "flat L2 domain."
+    ),
+}
+
 
 # ---------------------------------------------------------------- plan
 
@@ -594,6 +631,8 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"    ERROR applying to {node}: {exc}")
 
     print("\n=== Summary ===")
+    print(f"{'What this would build' if args.dry_run else 'What was built'} ({args.mode}):")
+    print(f"    {MODE_SUMMARIES[args.mode]}")
     if failures:
         print(f"Failures: {', '.join(failures)}")
         return 1

@@ -54,6 +54,21 @@ from .underlay import (
     switch_nodes,
 )
 
+# One short summary per mode, printed in the run summary. Describes what
+# a passing run proves and what overlay builds can sit on top of it.
+MODE_SUMMARIES: dict[str, str] = {
+    "ospf": (
+        "OSPF area 0.0.0.0 is validated end to end, with all adjacencies FULL, "
+        "every loopback reachable from every switch, ECMP across both spines, "
+        "IP MTU 9214 on every link, and identical OSPF databases on all switches. "
+        "The fabric is therefore a working transport for an overlay, but it still "
+        "has no VXLAN, EVPN, MLAG, or tenant addressing. The next build step can be "
+        "static HER, HER with EVPN, or VXLAN for one tenant, multiple tenants, or no "
+        "tenant separation, where a no-tenant build drops tenant boundaries and "
+        "per-tenant L3VNIs and leaves every VLAN in one flat L2 domain."
+    ),
+}
+
 
 # --------------------------------------------------------------- discovery
 
@@ -147,10 +162,40 @@ def parse_route_next_hops(text: str) -> list[tuple[str, str]]:
     return re.findall(r"via\s+(\d+\.\d+\.\d+\.\d+),\s*(\S+)", text)
 
 
+_DB_SECTION_KEYWORDS = (
+    ("ASBR Summary", "ASBR Summary"),
+    ("Summary", "Summary"),
+    ("Network", "Network"),
+    ("Router", "Router"),
+    ("NSSA", "NSSA"),
+    ("External", "External"),
+)
+
+
 def parse_ospf_database(text: str) -> set[tuple[str, str, str]]:
-    """LSA set from `show ip ospf database` as (type, LS ID, advertiser)."""
-    row = re.compile(r"^\s*(Router|Network|Summary|ASBR Summary)\s+(\S+)\s+(\S+)", re.MULTILINE)
-    return set(row.findall(text))
+    """LSA set from `show ip ospf database` as (type, LS ID, advertiser).
+
+    EOS prints one section per LSA type, headed by e.g.
+    ``Router Link States (Area 0.0.0.0)``, followed by rows of
+    ``Link ID / ADV Router / Age / Seq# / Checksum / Link count``.
+    Rows carry no type column, so the section header sets the type.
+    """
+    result: set[tuple[str, str, str]] = set()
+    section: str | None = None
+    row = re.compile(r"^\s*(\d+\.\d+\.\d+\.\d+)\s+(\d+\.\d+\.\d+\.\d+)\s+\S+")
+    for line in text.splitlines():
+        header = next(
+            (kind for keyword, kind in _DB_SECTION_KEYWORDS if keyword in line and "Link States" in line),
+            None,
+        )
+        if header:
+            section = header
+            continue
+        if section:
+            match = row.match(line)
+            if match:
+                result.add((section, match.group(1), match.group(2)))
+    return result
 
 
 def ping_ok(text: str) -> bool:
@@ -390,23 +435,11 @@ def main(argv: list[str] | None = None) -> int:
 
     if not stopped_early and databases:
         print("\n--- OSPF database consistency ---")
-        router_count = len(switch_nodes(plan))
-        unique = set()
-        for database in databases.values():
-            unique.add(tuple(sorted(database)))
-        if len(unique) != 1:
-            failures.append("ospf database")
-            print(f"FAIL OSPF database: {len(unique)} distinct LSA sets across {len(databases)} switch(es)")
-        else:
-            router_lsas = {row for row in next(iter(databases.values())) if row[0] == "Router"}
-            if len(router_lsas) == router_count:
-                print(f"PASS OSPF database: identical LSA set on {len(databases)} switch(es), "
-                      f"{router_count} Router LSA(s)")
-            else:
-                failures.append("ospf database")
-                print(f"FAIL OSPF database: {len(router_lsas)} Router LSA(s), expected {router_count}")
+        _check_databases(databases, switches, plan, failures)
 
     print("\n=== Summary ===")
+    print(f"{'What was validated' if not failures else 'What a passing run proves'} ({args.mode}):")
+    print(f"    {MODE_SUMMARIES[args.mode]}")
     if failures:
         print(f"Failures ({len(failures)}):")
         for failure in failures:
@@ -414,6 +447,32 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     print(f"All checks passed ({args.mode}). Safe to persist with `clab save`.")
     return 0
+
+
+def _check_databases(
+    databases: dict[str, set[tuple[str, str, str]]],
+    switches: list[str],
+    plan: dict[str, Any],
+    failures: list[str],
+) -> None:
+    if set(databases) != set(switches):
+        failures.append("ospf database")
+        missing = [n for n in switches if n not in databases]
+        print(f"FAIL OSPF database: no database collected from: {', '.join(missing)}")
+        return
+    router_count = len(switch_nodes(plan))
+    unique = {tuple(sorted(database)) for database in databases.values()}
+    if len(unique) != 1:
+        failures.append("ospf database")
+        print(f"FAIL OSPF database: {len(unique)} distinct LSA sets across {len(databases)} switch(es)")
+        return
+    router_lsas = {row for row in next(iter(databases.values())) if row[0] == "Router"}
+    if len(router_lsas) == router_count:
+        print(f"PASS OSPF database: identical LSA set on {len(databases)} switch(es), "
+              f"{router_count} Router LSA(s)")
+    else:
+        failures.append("ospf database")
+        print(f"FAIL OSPF database: {len(router_lsas)} Router LSA(s), expected {router_count}")
 
 
 if __name__ == "__main__":
