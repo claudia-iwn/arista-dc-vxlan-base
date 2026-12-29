@@ -88,14 +88,16 @@ link. Management IPs are assigned dynamically — get them from
 
 ## Minimum needed — versions and prerequisites
 
-This is the complete list. Nothing else is required to deploy the base
-topology.
+Before deploying you need exactly three things on the host: **Docker**,
+**containerlab**, and a locally loaded **`ceos:latest`** image. The
+`alpine:latest` host image is the only thing pulled automatically.
+Nothing else is required to deploy the base topology.
 
 | Requirement | Version / form | Notes |
 |---|---|---|
-| containerlab (`clab`) | ≥ 0.48.2 for Git-URL deploy; example used **0.70.2** | Remote deploy via `-t <repo URL>` was added in 0.48.2. Newer versions reconcile in place on re-deploy. |
-| Docker (daemon running) | Any recent Docker Engine | Containerlab runs on Docker. Verify with `docker version` / `docker ps`. |
-| `ceos:latest` | `:latest` tag | **Must already be loaded locally** — cEOS-lab is a licensed Arista image, not pullable from a public registry. Check with `docker image ls \| grep -i ceos`; load it from your Arista tarball if absent. |
+| Docker (daemon running) | Any recent Docker Engine | Containerlab runs on Docker. Install Docker Engine via the [containerlab install guide's quick setup](https://containerlab.dev/install/) or [Docker's install docs](https://docs.docker.com/engine/install/). Verify with `docker version` / `docker ps`. |
+| containerlab (`clab`) | ≥ 0.48.2 for Git-URL deploy; example used **0.70.2** | Install from the [containerlab install guide](https://containerlab.dev/install/) (its quick setup also installs Docker). Remote deploy via `-t <repo URL>` was added in 0.48.2. Newer versions reconcile in place on re-deploy. |
+| `ceos:latest` | `:latest` tag | **Must already be loaded locally** — cEOS-lab is not pullable from a public registry. Download the archive from Arista's website (free account required — sign up with a **business email address**, not Gmail/Yahoo), then verify, import and tag it as `ceos:latest` following [`Arista-cEOS-Docker-Import-How-To.md`](Arista-cEOS-Docker-Import-How-To.md). Check with `docker image ls \| grep -i ceos`. |
 | `alpine:latest` | `:latest` tag | Pulled automatically by Docker on first deploy. No build, no key bind, no custom image. Hosts need outbound internet on first deploy: `exec` runs `apk add openssh shadow` to provide SSH login. |
 
 Intentionally **not** used, unlike the earlier draft of this lab:
@@ -215,6 +217,7 @@ the topology deliberately leaves `eth1`/`bond0` unaddressed.
 .
 ├── README.md
 ├── topology.md                     # Mermaid diagram with SSH ports and interfaces
+├── Arista-cEOS-Docker-Import-How-To.md  # how to download, verify, import and tag ceos:latest
 ├── .gitignore
 └── arista-dc-vxlan-base.clab.yml   # the only topology file (root = remote auto-find)
 ```
