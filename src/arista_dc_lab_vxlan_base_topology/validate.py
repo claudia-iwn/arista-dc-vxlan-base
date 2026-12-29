@@ -60,111 +60,28 @@ from __future__ import annotations
 
 import argparse
 import ipaddress
-import json
 import re
-import subprocess
 import time
+from pathlib import Path
 from typing import Any
 
-from .underlay import (
+from .common import (
+    MODE_SUMMARIES,
     _connect,
-    _flatten_inspect,
     _iface_alias,
+    discover_nodes,
     find_plan,
     host_nodes,
     load_plan,
     neighbours_by_node,
+    start_tee,
     switch_nodes,
 )
 
-# One short summary per mode, printed in the run summary. Describes what
-# a passing run proves and what overlay builds can sit on top of it.
-MODE_SUMMARIES: dict[str, str] = {
-    "ospf": (
-        "OSPF area 0.0.0.0 is validated end to end, with all adjacencies FULL, "
-        "every loopback reachable from every switch, ECMP across both spines, "
-        "IP MTU 9214 on every link, and identical OSPF databases on all switches. "
-        "The fabric is therefore a working transport for an overlay, but it still "
-        "has no VXLAN, EVPN, MLAG, or tenant addressing. The next build step can be "
-        "static HER, HER with EVPN, or VXLAN for one tenant, multiple tenants, or no "
-        "tenant separation, where a no-tenant build drops tenant boundaries and "
-        "per-tenant L3VNIs, putting all VLANs in one shared routing domain with one shared L3VNI and one common route target, so any VLAN can route to any other and there is no tenant isolation."
-    ),
-    "ebgp": (
-        "eBGP over /31 links is validated end to end, with every neighbour "
-        "Established at the expected remote AS, every loopback reachable "
-        "from every switch, ECMP across both spines, IP MTU 9214 on every "
-        "link, and the switch's own loopback /32s and /31 link subnets present in the BGP table. "
-        "The fabric is therefore a working transport for an overlay, but it "
-        "still has no VXLAN, EVPN, MLAG, or tenant addressing. The next "
-        "build step can be static HER, HER with EVPN, or VXLAN for one "
-        "tenant, multiple tenants, or no tenant separation, where a "
-        "no-tenant build drops tenant boundaries and per-tenant L3VNIs, "
-        "putting all VLANs in one shared routing domain with one shared "
-        "L3VNI and one common route target, so any VLAN can route to any "
-        "other and there is no tenant isolation."
-    ),
-    "ebgp-unnumbered": (
-        "Unnumbered eBGP over IPv6 link-locals is validated end to end, "
-        "with every interface neighbour Established at the expected remote "
-        "AS, no IPv4 address on any link interface, every loopback reachable "
-        "from every switch, ECMP across both spines, IP MTU 9214 on every "
-        "link, and the switch's own loopback /32s present in the BGP table. "
-        "The fabric is therefore a working transport for an overlay, but it "
-        "still has no VXLAN, EVPN, MLAG, or tenant addressing. The next "
-        "build step can be static HER, HER with EVPN, or VXLAN for one "
-        "tenant, multiple tenants, or no tenant separation, where a "
-        "no-tenant build drops tenant boundaries and per-tenant L3VNIs, "
-        "putting all VLANs in one shared routing domain with one shared "
-        "L3VNI and one common route target, so any VLAN can route to any "
-        "other and there is no tenant isolation."
-    ),
-}
-
-
-# --------------------------------------------------------------- discovery
-
-def _discover(lab: str) -> tuple[dict[str, str], dict[str, str]]:
-    """Return ({node: mgmt IPv4}, {node: state}) via `clab inspect`.
-
-    Falls back to `--all` like `underlay.discover_mgmt_ips`. The state
-    mapping is empty when the inspect output carries no state field;
-    callers must not fail on missing state, only on missing IPs.
-    """
-
-    def run(args: list[str]) -> list[dict[str, Any]] | None:
-        try:
-            proc = subprocess.run(args, capture_output=True, text=True, check=False)
-        except FileNotFoundError:
-            raise SystemExit("`clab` not found on PATH. Install containerlab first.")
-        if proc.returncode != 0 or not proc.stdout.strip():
-            return None
-        try:
-            return _flatten_inspect(json.loads(proc.stdout))
-        except json.JSONDecodeError:
-            return None
-
-    entries = run(["clab", "inspect", "--name", lab, "--format", "json"])
-    if entries is None:
-        entries = run(["clab", "inspect", "--all", "--format", "json"])
-        if entries is None:
-            raise SystemExit(f"clab inspect failed for lab {lab!r} (is the lab deployed?)")
-    prefix = f"clab-{lab}-"
-    mgmt: dict[str, str] = {}
-    states: dict[str, str] = {}
-    for entry in entries:
-        container = entry.get("name", "")
-        address = entry.get("ipv4_address", "")
-        if not container.startswith(prefix) or not address:
-            continue
-        node = container[len(prefix):]
-        mgmt[node] = address.split("/")[0]
-        if entry.get("state"):
-            states[node] = str(entry["state"])
-    if not mgmt:
-        raise SystemExit(f"No nodes found for lab {lab!r} via clab inspect.")
-    return mgmt, states
-
+# MODE_SUMMARIES (shared with underlay.py via common.py) and the
+# discovery/_connect/plan helpers are imported from common above.
+# _flatten_inspect is no longer needed here: discovery moved to
+# common.discover_nodes, which also returns node states.
 
 # ---------------------------------------------------------------- parsers
 
@@ -173,10 +90,21 @@ _NEIGHBOUR_ROW = re.compile(
     r"(\d+\.\d+\.\d+\.\d+)\s+(\S+)\s*$",
     re.MULTILINE,
 )
+# EOS 4.37 `show ip ospf neighbor` prints eight columns:
+#   Neighbor ID  Instance  VRF  Pri  State  Dead Time  Address  Interface
+# so a row maps to: ID (group 1), Instance (\d+), VRF (\S+),
+# Pri (\d+), State (group 2), Dead Time (\S+ — hms like 00:00:35),
+# Address (group 3), Interface (group 4).
 
 
 def parse_ospf_neighbors(text: str) -> dict[str, dict[str, str]]:
-    """Parse `show ip ospf neighbor` into {router-id: state/address/interface}."""
+    """Parse `show ip ospf neighbor` into {router-id: state/address/interface}.
+
+    EOS 4.37 prints eight columns (see _NEIGHBOUR_ROW); only the four
+    the checks use are kept. On this lab's /31 point-to-point links
+    there is no DR election, so State reads plain `FULL`; a broadcast
+    segment would read `FULL/DR` or `FULL/BDR`.
+    """
     return {
         m.group(1): {"state": m.group(2), "address": m.group(3), "interface": m.group(4)}
         for m in _NEIGHBOUR_ROW.finditer(text)
@@ -758,10 +686,41 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--only", default=None, help="Comma-separated node names to validate.")
     parser.add_argument("--fail-fast", action="store_true",
                         help="Stop at the first failed node instead of continuing with the rest.")
+    parser.add_argument("--report", action="store_true",
+                        help="Save the full run transcript to a timestamped file under "
+                         "reports/ (or the directory given by --report-dir).")
+    parser.add_argument("--report-dir", default="reports",
+                        help="Directory for --report transcripts (default: ./reports).")
+    parser.add_argument("--note", default=None,
+                        help="Free-text note recorded in the report header "
+                         "(e.g. what changed since the last run). Implies --report.")
     return parser.parse_args(argv)
 
 
 def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    if args.note and not args.report:
+        args.report = True  # a note is only useful in a saved report
+    if args.report:
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        report_path = Path(args.report_dir) / f"validate-{args.mode}-{stamp}.txt"
+        tee = start_tee(report_path)
+        print(f"# validation report: {report_path}")
+        print(f"# date: {time.strftime('%Y-%m-%d %H:%M:%S %z')}")
+        print(f"# mode: {args.mode}")
+        print(f"# plan: {args.plan or 'addressing-plan.yml (auto)'}")
+        print(f"# lab: {args.lab}")
+        if args.note:
+            print(f"# note: {args.note}")
+        print("# " + "-" * 60)
+    try:
+        return _run(args)
+    finally:
+        if args.report:
+            tee.close()
+
+
+def _run(args: argparse.Namespace) -> int:
     args = parse_args(argv)
     plan = load_plan(find_plan(args.plan))
     only = {n.strip() for n in args.only.split(",")} if args.only else None
@@ -772,7 +731,7 @@ def main(argv: list[str] | None = None) -> int:
     failures: list[str] = []
 
     print("\n--- Discovery ---")
-    mgmt, states = _discover(args.lab)
+    mgmt, states = discover_nodes(args.lab)
     required = switch_nodes(plan) + host_nodes(plan)
     missing_nodes = [n for n in required if n not in mgmt]
     if missing_nodes:
