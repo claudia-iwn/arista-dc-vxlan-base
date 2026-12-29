@@ -3,7 +3,9 @@
 Walks the user device by device, narrating what will be configured
 (hostname, loopbacks, each neighbour interface and the routing
 protocol), shows the generated EOS config, asks for confirmation,
-applies it over SSH with Netmiko, writes memory, and verifies the
+applies it over SSH with Netmiko (elevating to privileged EXEC with
+`enable()` first, then testing it with `check_enable_mode()`), saves
+it with `write memory` unless `--no-save` is given, and verifies the
 result before moving on.
 
 Three underlay variants, selected with --mode:
@@ -169,8 +171,17 @@ def build_switch_config(
     l1 = plan.get("loopback1", {}).get(node)
     asn = plan["asns"][node]
     mtu = plan["underlay"].get("mtu", 9214)
-    lines: list[str] = [f"hostname {node}", "ip routing"]
-    narration = [f"hostname {node}; ip routing enabled"]
+    lines: list[str] = [
+        "aaa authorization exec default local",
+        "username admin privilege 15 secret admin",
+        f"hostname {node}",
+        "ip routing",
+    ]
+    narration = [
+        "base: admin privilege 15 with aaa authorization exec default local, "
+        "so logins land at privileged EXEC (#)",
+        f"hostname {node}; ip routing enabled",
+    ]
     lines.append("interface Loopback0")
     lines.append(f"   ip address {l0}/32")
     narration.append(f"Loopback0 {l0}/32 (router ID)")
@@ -291,17 +302,32 @@ def _connect(device_type: str, host: str):
         raise SystemExit("Netmiko is required: run `uv sync` (or pip install netmiko).")
     username = SWITCH_USERNAME if device_type == "arista_eos" else HOST_USERNAME
     password = SWITCH_PASSWORD if device_type == "arista_eos" else HOST_PASSWORD
-    return ConnectHandler(
+    kwargs: dict[str, Any] = dict(
         device_type=device_type, host=host, username=username, password=password,
         timeout=30, global_delay_factor=1.0,
     )
+    if device_type == "arista_eos":
+        # Enable password for conn.enable(); no-op if already at privilege 15.
+        kwargs["secret"] = SWITCH_PASSWORD
+    return ConnectHandler(**kwargs)
 
 
-def apply_switch(node: str, mgmt_ip: str, lines: list[str], mode: str, verify: bool = True) -> str:
+def apply_switch(
+    node: str, mgmt_ip: str, lines: list[str], mode: str,
+    verify: bool = True, save: bool = True,
+) -> str:
     conn = _connect("arista_eos", mgmt_ip)
     try:
+        # Login lands at user EXEC (>) on a fresh deploy and
+        # `configure terminal` is privileged EXEC only, so elevate first.
+        conn.enable()
+        if not conn.check_enable_mode():
+            raise RuntimeError(
+                f"Failed to enter privileged EXEC mode on {node} (no # prompt after enable)."
+            )
         conn.send_config_set(lines)
-        conn.send_command("write memory")
+        if save:
+            conn.send_command("write memory")
         if not verify:
             return ""
         if mode == "ospf":
@@ -350,6 +376,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                              "Off by default. Reserved for future VXLAN host-to-host use.")
     parser.add_argument("--verify", action=argparse.BooleanOptionalAction, default=True,
                         help="Run show commands after applying each node (default: on).")
+    parser.add_argument("--save", action=argparse.BooleanOptionalAction, default=True,
+                        help="Save to startup-config with `write memory` after applying "
+                             "each switch (default: on). --no-save leaves the config "
+                             "in running-config only.")
     return parser.parse_args(argv)
 
 
@@ -397,8 +427,13 @@ def main(argv: list[str] | None = None) -> int:
             print(f"    Skipped {node}.")
             continue
         try:
-            output = apply_switch(node, mgmt[node], lines, args.mode, verify=args.verify)
-            print(f"    Applied to {node}; write memory done.")
+            output = apply_switch(
+                node, mgmt[node], lines, args.mode, verify=args.verify, save=args.save
+            )
+            print(
+                f"    Applied to {node}; "
+                + ("write memory done." if args.save else "not saved (running-config only).")
+            )
             if args.verify:
                 print("    Verification output:")
                 for verify_line in output.splitlines():

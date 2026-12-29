@@ -157,7 +157,7 @@ uv run underlay --mode ebgp --yes        # apply everything, no prompts
 uv run underlay --mode ebgp-unnumbered --yes  # unnumbered eBGP, apply everything
 ```
 
-The script discovers management IPs with `clab inspect` at run time. Hosts are not configured. Their Loopback0 addresses `.33` to `.38` stay reserved for possible future VXLAN host-to-host use. Use `--configure-hosts` to set them on `lo` anyway.
+The script discovers management IPs with `clab inspect` at run time. Hosts are not configured. Their Loopback0 addresses `.33` to `.38` stay reserved for possible future VXLAN host-to-host use. Use `--configure-hosts` to set them on `lo` anyway. Switches are saved with `write memory` by default, use `--no-save` for running-config only. `write memory` persists inside the container, run `clab save` afterwards to export the configs for a redeploy.
 
 ## Repository layout
 
