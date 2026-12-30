@@ -72,23 +72,23 @@ const BOXES = [
   // Hosts are coloured by tenant VLAN; see the footer legend.
   { id: "host1", x: 0.9, y: 1.3, w: 2.2, h: 1.5, fill: "#BDD7EE", lines: [
     ["host1", 10, true], ["VLAN 101 -> VNI 10101", 8, false],
-    ["192.168.101.10", 8, false], ["leaf1 Eth1", 8, false]] },
+    ["192.168.101.33", 8, false], ["leaf1 Eth1", 8, false]] },
   { id: "host4", x: 13.65, y: 1.3, w: 2.2, h: 1.5, fill: "#BDD7EE", lines: [
     ["host4", 10, true], ["VLAN 101 -> VNI 10101", 8, false],
-    ["192.168.101.11", 8, false], ["leaf4 Eth1", 8, false]] },
+    ["192.168.101.34", 8, false], ["leaf4 Eth1", 8, false]] },
   { id: "host2", x: 6.0, y: 1.3, w: 2.2, h: 1.5, fill: "#FFE699", lines: [
     ["host2", 10, true], ["VLAN 102 -> VNI 10102", 8, false],
-    ["192.168.102.10", 8, false], ["leaf2 Eth1", 8, false]] },
+    ["192.168.102.33", 8, false], ["leaf2 Eth1", 8, false]] },
   { id: "mlag-host", x: 3.45, y: 1.3, w: 2.2, h: 1.5, fill: "#FFE699", lines: [
     ["mlag-host", 10, true], ["VLAN 102 -> VNI 10102", 8, false],
-    ["192.168.102.11", 8, false], ["bond0 -> leaf1+leaf2 Eth5", 8, false],
+    ["192.168.102.34", 8, false], ["bond0 -> leaf1+leaf2 Eth5", 8, false],
     ["(Po10, mlag 10)", 8, false]] },
   { id: "host3", x: 8.55, y: 1.3, w: 2.2, h: 1.5, fill: "#F4B183", lines: [
     ["host3", 10, true], ["VLAN 103 -> VNI 10103", 8, false],
-    ["192.168.103.10", 8, false], ["leaf3 Eth1", 8, false]] },
+    ["192.168.103.33", 8, false], ["leaf3 Eth1", 8, false]] },
   { id: "mlag-host2", x: 11.1, y: 1.3, w: 2.2, h: 1.5, fill: "#F4B183", lines: [
     ["mlag-host2", 10, true], ["VLAN 103 -> VNI 10103", 8, false],
-    ["192.168.103.11", 8, false], ["bond0 -> leaf3+leaf4 Eth5", 8, false],
+    ["192.168.103.34", 8, false], ["bond0 -> leaf3+leaf4 Eth5", 8, false],
     ["(Po10, mlag 10)", 8, false]] },
 
   // Text carriers (no fill, no outline) for the title and the footer legend.

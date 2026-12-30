@@ -222,17 +222,18 @@ overlay:
     mlag_id: 10                  # `mlag 10` on the host Port-Channel
 
   # Host attachment for the overlay. `vlan` is the tenant VLAN id,
-  # `ip` the static host address (first host of each VLAN takes .10,
-  # the second .11 — hosts in the same VLAN share one subnet), and
-  # `interface` the Linux interface that carries it: eth1 for
-  # single-homed hosts, the 802.3ad bond0 for dual-homed ones.
+  # `ip` the static host address (hosts start at .33 of each subnet,
+  # matching the Loopback0/1 host range .33-.38 — hosts in the same
+  # VLAN share one subnet), and `interface` the Linux interface that
+  # carries it: eth1 for single-homed hosts, the 802.3ad bond0 for
+  # dual-homed ones.
   hosts:
-    host1:      { vlan: 101, ip: 192.168.101.10, interface: eth1 }
-    host4:      { vlan: 101, ip: 192.168.101.11, interface: eth1 }
-    host2:      { vlan: 102, ip: 192.168.102.10, interface: eth1 }
-    mlag-host:  { vlan: 102, ip: 192.168.102.11, interface: bond0 }
-    host3:      { vlan: 103, ip: 192.168.103.10, interface: eth1 }
-    mlag-host2: { vlan: 103, ip: 192.168.103.11, interface: bond0 }
+    host1:      { vlan: 101, ip: 192.168.101.33, interface: eth1 }
+    host4:      { vlan: 101, ip: 192.168.101.34, interface: eth1 }
+    host2:      { vlan: 102, ip: 192.168.102.33, interface: eth1 }
+    mlag-host:  { vlan: 102, ip: 192.168.102.34, interface: bond0 }
+    host3:      { vlan: 103, ip: 192.168.103.33, interface: eth1 }
+    mlag-host2: { vlan: 103, ip: 192.168.103.34, interface: bond0 }
 
 tenants:
   - id: 1
