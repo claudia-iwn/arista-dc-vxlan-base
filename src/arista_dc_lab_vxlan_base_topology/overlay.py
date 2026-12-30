@@ -244,7 +244,10 @@ def build_leaf_config(
     lines.append("   vxlan udp-port 4789")
     for vlan in vlans:
         lines.append(f"   vxlan vlan {vlan['id']} vni {vlan['vni']}")
-        lines.append(f"   vxlan vlan {vlan['id']} flood vtep {','.join(flood_vteps)}")
+        # Space-separated VTEP list: this is the syntax cEOS accepts (the
+        # old lab's proven configlets use spaces; commas are rejected with
+        # "Invalid input detected").
+        lines.append(f"   vxlan vlan {vlan['id']} flood vtep {' '.join(flood_vteps)}")
     lines.append("")
     narration.append(
         f"Vxlan1: source Loopback1 ({l1[node]}), udp-port 4789; VNIs "
@@ -495,8 +498,17 @@ def apply_host_ip(node: str, mgmt_ip: str, ip: str, prefix_len: int, iface: str)
             f"ip -o addr show dev {iface} 2>/dev/null | grep -q '{ip}/' || "
             f"ip addr add {ip}/{prefix_len} dev {iface}"
         )
-        conn.send_command(cmd)
-        return conn.send_command(f"ip -o addr show dev {iface}")
+        add_out = conn.send_command(cmd)
+        out = conn.send_command(f"ip -o addr show dev {iface}")
+        if f"{ip}/" not in out:
+            # Fail loudly with both outputs: a silent miss here would make
+            # the verify-stage ping matrix fail for the wrong reason.
+            raise RuntimeError(
+                f"IPv4 {ip}/{prefix_len} is not on {iface} after applying.\n"
+                f"--- apply command output ---\n{add_out.strip() or '(empty)'}\n"
+                f"--- ip -o addr show dev {iface} ---\n{out.strip() or '(empty)'}"
+            )
+        return out
     finally:
         conn.disconnect()
 
