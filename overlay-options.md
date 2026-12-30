@@ -28,7 +28,7 @@ Notes:
 - **MLAG:** in phase 1, on leaf1+leaf2 and leaf3+leaf4 (peer-link Ethernet6/7, management-based keepalive). Management IPs are dynamic, so the peer keepalive address is discovered at run time with `clab inspect`, same as `underlay.py` does.
 - **Host → VLAN mapping (spread):** host1→101, host2→102, host3→103, host4→101; mlag-host→102, mlag-host2→103. That gives VLAN 101 a pure cross-leaf test (leaf1↔leaf4, no MLAG) and VLANs 102/103 an MLAG+VXLAN test. Adjust as needed; the numbering itself stays in `addressing-plan.yml`.
 - **Host addressing:** static, starting at `.33` in each `192.168.10x.0/24` (matching the Loopback0/1 host range `.33`–`.38`).
-- **First tests:** same-VLAN cross-leaf ping (host1↔host4 on VLAN 101, traversing VXLAN via the spines), a negative cross-VLAN check (host1↔host2 must not bridge — no routing yet), and MLAG bond behaviour for the dual-homed hosts.
+- **First tests:** same-VLAN cross-leaf ping (host1↔host4 on VLAN 101, traversing VXLAN via the spines), a negative cross-VLAN check (host1↔host2 must not bridge — no routing yet), the MLAG bond behaviour for the dual-homed hosts (host2↔mlag-host, host3↔mlag-host2), and a negative host→external check (no host can reach external1/external2 Loopback0s: phase 1 has no SVI/L3VNI and the hosts have no default route, so the overlay and the underlay/external space are deliberately unreachable from each other). All of these are asserted by `overlay --verify-only`.
 
 ## Recommended design: VXLAN/EVPN, leaf as VTEP and gateway
 

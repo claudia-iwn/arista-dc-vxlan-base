@@ -35,6 +35,12 @@ from arista_dc_lab_vxlan_base_topology.validate import (  # noqa: E402
     parse_unnumbered_neighbors,
     ping_ok,
 )
+from arista_dc_lab_vxlan_base_topology.common import find_plan, load_plan  # noqa: E402
+from arista_dc_lab_vxlan_base_topology.overlay import (  # noqa: E402
+    MODE_SUMMARIES,
+    host_ping_checks,
+    main,
+)
 
 BGP_SUMMARY_NARROW = """\
 Router identifier 10.0.0.11, local AS number 65011
@@ -243,6 +249,48 @@ class TestMiscParsers(unittest.TestCase):
             missing_bound_interfaces(["Ethernet1", "Loopback0", "Ethernet9"], brief),
             ["Ethernet9"],
         )
+
+
+class OverlayPingMatrixTest(unittest.TestCase):
+    """The host ping matrix the overlay verify stage asserts, pinned to
+    the phase 1 host/VLAN map in addressing-plan.yml."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.plan = load_plan(find_plan(None))
+        cls.hosts = cls.plan["overlay"]["hosts"]
+        cls.checks = host_ping_checks(cls.plan)
+
+    def test_every_unordered_host_pair_once(self):
+        pairs = {(src, tgt) for src, tgt, _ in self.checks}
+        self.assertEqual(len(pairs), len(self.checks))
+        n = len(self.hosts)
+        self.assertEqual(len(self.checks), n * (n - 1) // 2)
+
+    def test_phase1_expectations(self):
+        got = {(src, tgt): expect for src, tgt, expect in self.checks}
+        ip = {h: e["ip"] for h, e in self.hosts.items()}
+        # same-VLAN pairs must reach each other ...
+        self.assertTrue(got[("host1", ip["host4"])])       # VLAN 101, cross-leaf
+        self.assertTrue(got[("host2", ip["mlag-host"])])   # VLAN 102, over MLAG
+        self.assertTrue(got[("host3", ip["mlag-host2"])])  # VLAN 103, over MLAG
+        # ... different-VLAN pairs must NOT bridge (L2-only, no routing)
+        self.assertFalse(got[("host1", ip["host2"])])
+
+    def test_expectation_tracks_vlan(self):
+        vlan = {h: e["vlan"] for h, e in self.hosts.items()}
+        name_of_ip = {e["ip"]: h for h, e in self.hosts.items()}
+        for src, tgt_ip, expect in self.checks:
+            self.assertEqual(expect, vlan[src] == vlan[name_of_ip[tgt_ip]])
+
+    def test_mode_gate(self):
+        self.assertIn("l2-only", MODE_SUMMARIES)
+        for mode in ("multicast", "evpn"):
+            with self.assertRaises(SystemExit):
+                main(["--mode", mode, "--dry-run"])
+
+    def test_l2_only_dry_run_exits_zero(self):
+        self.assertEqual(main(["--mode", "l2-only", "--dry-run"]), 0)
 
 
 if __name__ == "__main__":

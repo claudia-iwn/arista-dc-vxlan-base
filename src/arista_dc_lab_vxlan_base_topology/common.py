@@ -285,11 +285,20 @@ class Tee:
 
     def flush(self) -> None:
         self._stream.flush()
-        self._file.flush()
+        try:
+            self._file.flush()
+        except ValueError:
+            pass  # file already closed (interpreter shutdown flush)
 
     def close(self) -> None:
-        self._file.flush()
-        self._file.close()
+        # Restore the real stdout before closing, so a later flush at
+        # interpreter shutdown does not hit the closed file.
+        if sys.stdout is self:
+            sys.stdout = self._stream  # type: ignore[assignment]
+        try:
+            self._file.flush()
+        finally:
+            self._file.close()
 
 
 def start_tee(path: Path) -> Tee:

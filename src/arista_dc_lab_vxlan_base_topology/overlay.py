@@ -31,8 +31,13 @@ Usage (from the repo root, after `uv sync`):
     uv run overlay --dry-run          # narrate only, no connections
     uv run overlay                    # guided build + verify
     uv run overlay --yes              # apply everything, no prompts
+    uv run overlay --mode l2-only     # explicit; the only implemented mode
     uv run overlay --verify-only      # re-run the post-build checks
     uv run overlay --report --note "first overlay build"
+
+`--mode` selects the overlay design; only `l2-only` is implemented
+(see MODE_SUMMARIES / overlay-options.md for the planned `multicast`
+and `evpn` phases — selecting one exits with a clear message).
 
 The build ends with a cross-device verification pass: MLAG state on
 every leaf pair, the VNI table on every leaf, and the host ping
@@ -58,6 +63,50 @@ from .common import (
     send_config_checked,
     start_tee,
 )
+
+
+# ---------------------------------------------------------------- overlay modes
+
+# Overlay designs selectable with --mode. The summaries are printed by the
+# build stage and expanded in the --mode help text; only the modes listed
+# in IMPLEMENTED_MODES can actually be built, the rest are documented
+# placeholders so the CLI shape is stable while phases land.
+MODE_SUMMARIES: dict[str, str] = {
+    "l2-only": (
+        "L2-only VXLAN (phase 1): single tenant, tenant VLANs -> VNIs, "
+        "MLAG leaf pairs with management-based keepalive, static HER flood "
+        "lists (each leaf floods BUM to the other three VTEPs), "
+        "flood-and-learn MAC learning. No SVIs, no L3VNI, no VRF: no "
+        "inter-VLAN or external routing."
+    ),
+    "multicast": (
+        "PLANNED (phase 2): same L2 overlay as l2-only, plus a multicast "
+        "underlay (PIM-SM + RP) so BUM rides per-VNI multicast groups "
+        "instead of the static HER lists. Not implemented yet."
+    ),
+    "evpn": (
+        "PLANNED (final design): same HER data plane, but the EVPN "
+        "Type-2/Type-3 control plane replaces the static flood lists and "
+        "flood-learned MACs; two tenants, one L3VNI per tenant. Not "
+        "implemented yet."
+    ),
+}
+IMPLEMENTED_MODES = ("l2-only",)
+
+
+def host_ping_checks(plan: dict[str, Any]) -> list[tuple[str, str, bool]]:
+    """Unordered host pairs for the verify ping matrix: (src, target_ip,
+    expect_reachable). Same-VLAN pairs must be reachable, different-VLAN
+    pairs must not (phase 1 is L2-only). Derived from the plan's hosts map,
+    so it follows whatever host/VLAN map addressing-plan.yml carries."""
+    hosts = overlay_section(plan).get("hosts", {})
+    checks: list[tuple[str, str, bool]] = []
+    for host, entry in hosts.items():
+        for other, other_entry in hosts.items():
+            if host >= other:
+                continue
+            checks.append((host, other_entry["ip"], entry["vlan"] == other_entry["vlan"]))
+    return checks
 
 
 # ---------------------------------------------------------------- plan views
@@ -330,32 +379,50 @@ def _preflight(plan: dict[str, Any], mgmt: dict[str, str]) -> None:
     The overlay rides on the underlay's Loopback1 /32s; if they are not
     routable yet (underlay not built, or BGP still converging), fail
     here with a clear message instead of half-configuring the leaves.
+    Distinguishes "the running underlay has no Loopback1 at all" (its
+    config predates the plan's loopback1 section — re-apply the
+    underlay) from "present but unreachable" (BGP still converging).
     """
     leaves = sorted(_leaf_set(plan))
     l1 = plan.get("loopback1", {})
-    failures: list[str] = []
+    missing_l1: list[str] = []
+    unreachable: list[str] = []
     for node in leaves:
         if node not in mgmt:
-            failures.append(f"{node}: no management IP")
+            unreachable.append(f"{node}: no management IP")
             continue
         conn = _connect("arista_eos", mgmt[node])
         try:
             conn.enable()
+            brief = conn.send_command("show ip interface brief | include Loopback1")
+            if l1[node] not in brief:
+                missing_l1.append(node)
+                continue
             for other in leaves:
                 if other == node:
                     continue
                 out = conn.send_command(f"ping {l1[other]}")
                 if "!!!" not in out:
-                    failures.append(f"{node} -> {other} ({l1[other]}): no ping replies")
+                    unreachable.append(f"{node} -> {other} ({l1[other]}): no ping replies")
         except Exception as exc:
-            failures.append(f"{node}: preflight failed: {exc}")
+            unreachable.append(f"{node}: preflight failed: {exc}")
         finally:
             conn.disconnect()
-    if failures:
+    if missing_l1:
+        raise SystemExit(
+            "Overlay preflight: the running underlay has no Loopback1 on: "
+            + ", ".join(missing_l1)
+            + "\nThose switches were configured before the plan grew a loopback1 "
+            "section. Re-apply the underlay (`uv run underlay --mode ebgp --yes`) "
+            "to add the Loopback1 /32s and their BGP network statements, then "
+            "re-run overlay."
+        )
+    if unreachable:
         raise SystemExit(
             "Overlay preflight failed — the underlay Loopback1 VTEPs are not "
-            "reachable yet:\n  " + "\n  ".join(failures)
-            + "\nBuild the underlay first (e.g. `uv run underlay --mode ebgp`)."
+            "reachable yet:\n  " + "\n  ".join(unreachable)
+            + "\nIf the underlay was just (re)applied, give BGP a few seconds to "
+            "converge and re-run; otherwise build it first (e.g. `uv run underlay --mode ebgp`)."
         )
     print(f"Preflight OK: every leaf can ping every other leaf's Loopback1 VTEP.")
 
@@ -433,7 +500,8 @@ def _host_ping(conn: Any, target: str, expect_reachable: bool) -> bool:
 
 
 def run_verify_stage(plan: dict[str, Any], lab: str) -> int:
-    """Cross-device checks: MLAG state, VNI table, host ping matrix."""
+    """Cross-device checks: MLAG state, VNI table, host ping matrix and the
+    host->external negative check."""
     ov = overlay_section(plan)
     vlans = tenant_vlans(plan, ov["phase1_tenant"])
     leaves = sorted(_leaf_set(plan))
@@ -502,13 +570,13 @@ def run_verify_stage(plan: dict[str, Any], lab: str) -> int:
     hosts = ov.get("hosts", {})
     # Positive: same-VLAN pairs must reach each other. Negative: different
     # VLANs must NOT (phase 1 is L2-only, no inter-VLAN routing).
-    checks: list[tuple[str, str, bool]] = []
-    for host, entry in hosts.items():
-        for other, other_entry in hosts.items():
-            if host >= other:
-                continue
-            same_vlan = entry["vlan"] == other_entry["vlan"]
-            checks.append((host, other_entry["ip"], same_vlan))
+    # The matrix comes from host_ping_checks(plan), derived from the plan's
+    # hosts map; for phase 1 that is:
+    #   host1 <-> host4 reachable (VLAN 101, cross-leaf via VXLAN)
+    #   host2 <-> mlag-host reachable, host3 <-> mlag-host2 reachable
+    #   (same-VLAN pairs over the MLAG bonds) and every cross-VLAN pair
+    #   unreachable (host1 <-> host2 etc.).
+    checks = host_ping_checks(plan)
     for src, target_ip, same_vlan in checks:
         if src not in mgmt:
             continue
@@ -528,6 +596,36 @@ def run_verify_stage(plan: dict[str, Any], lab: str) -> int:
             failures.append(src)
             print(f"FAIL {src} -> {target_ip}: expected {verdict}")
 
+    print("\n--- Host -> external (negative: no route between overlay and underlay) ---")
+    # Phase 1 is L2-only: no SVI, no L3VNI, no default gateway on the
+    # hosts, and the externals are not VTEPs. So every host must NOT be
+    # able to reach the external routers' Loopback0s. Target the fabric
+    # addresses from the plan, never the mgmt IPs: the mgmt IPs sit on
+    # the same Docker bridge as the hosts' eth0 and would answer.
+    external_lbs = {
+        n: plan["loopback0"][n]
+        for n in ("external1", "external2")
+        if n in plan.get("loopback0", {})
+    }
+    for host in sorted(hosts):
+        if host not in mgmt:
+            continue
+        for ext, ext_ip in external_lbs.items():
+            conn = _connect("linux", mgmt[host])
+            try:
+                ok = _host_ping(conn, ext_ip, expect_reachable=False)
+            except Exception as exc:
+                failures.append(host)
+                print(f"FAIL {host} -> {ext} {ext_ip}: {exc}")
+                continue
+            finally:
+                conn.disconnect()
+            if ok:
+                print(f"PASS {host} -> {ext} {ext_ip}: unreachable (expected)")
+            else:
+                failures.append(host)
+                print(f"FAIL {host} -> {ext} {ext_ip}: expected unreachable")
+
     print("\n=== Overlay verify summary ===")
     if failures:
         print(f"Failures: {', '.join(sorted(set(failures)))}")
@@ -541,7 +639,24 @@ def run_verify_stage(plan: dict[str, Any], lab: str) -> int:
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Phase 1 overlay build for arista-dc-vxlan-base "
-                    "(L2-only VXLAN, MLAG, static HER)."
+                    "(L2-only VXLAN, MLAG, static HER).",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    parser.add_argument(
+        "--mode", default="l2-only", choices=sorted(MODE_SUMMARIES),
+        help=(
+            "Overlay design to build (default: l2-only).\n"
+            "  l2-only   L2-only VXLAN (phase 1, implemented): single\n"
+            "            tenant, tenant VLANs -> VNIs, MLAG leaf pairs\n"
+            "            with management-based keepalive, static HER flood\n"
+            "            lists, flood-and-learn MAC learning. No SVIs,\n"
+            "            no L3VNI, no VRF: no inter-VLAN or external routing.\n"
+            "  multicast (phase 2, planned): l2-only plus a multicast\n"
+            "            underlay (PIM-SM + RP) for BUM. Not implemented yet.\n"
+            "  evpn      (final design, planned): EVPN Type-2/Type-3\n"
+            "            control plane, two tenants, one L3VNI per tenant.\n"
+            "            Not implemented yet."
+        ),
     )
     parser.add_argument("--plan", default=None, help="Path to addressing-plan.yml.")
     parser.add_argument("--lab", default="arista-dc-vxlan-base", help="Containerlab lab name.")
@@ -586,6 +701,7 @@ def _build_stage(args: argparse.Namespace, plan: dict[str, Any]) -> int:
 
     print(f"=== Overlay build: phase 1 tenant {ov['phase1_tenant']!r} "
           f"(plan: {args.plan or 'addressing-plan.yml'}) ===")
+    print(f"Mode: {args.mode} — {MODE_SUMMARIES[args.mode]}")
     print(f"Leaves: {', '.join(leaves) or '(none)'}")
     print(f"Hosts: {', '.join(hosts) or '(none)'}")
     print(f"VLANs -> VNIs: " + ", ".join(f"{v['id']}->{v['vni']}" for v in vlans))
@@ -671,9 +787,8 @@ def _build_stage(args: argparse.Namespace, plan: dict[str, Any]) -> int:
                 break
 
     print("\n=== Build summary ===")
-    print("Phase 1 overlay built: L2-only VXLAN (flood-and-learn), static HER flood "
-          "lists, MLAG on both leaf pairs, host IPs in the tenant VLANs. No SVIs, no "
-          "L3VNI, no EVPN — that is a later phase (see overlay-options.md).")
+    print(f"Overlay built ({args.mode}): {MODE_SUMMARIES[args.mode]} "
+          "Phase roadmap: see overlay-options.md.")
     if failures:
         print(f"Failures: {', '.join(failures)}")
         return 1
@@ -705,6 +820,12 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _main_stage(args: argparse.Namespace) -> int:
+    if args.mode not in IMPLEMENTED_MODES:
+        raise SystemExit(
+            f"--mode {args.mode!r} is not implemented yet "
+            f"({MODE_SUMMARIES[args.mode]}). "
+            f"Implemented modes: {', '.join(IMPLEMENTED_MODES)}."
+        )
     plan = load_plan(find_plan(args.plan))
     if args.verify_only:
         return run_verify_stage(plan, args.lab)
