@@ -374,6 +374,21 @@ def _pair_key(node: str, plan: dict[str, Any]) -> tuple[str, str] | None:
 
 # ------------------------------------------------------------------- apply
 
+def _ping_received(text: str) -> int:
+    """Count ping replies in a busybox-style summary line.
+
+    Both cEOS and the Alpine hosts print
+    "N packets transmitted, M received, X% packet loss" — the old EOS
+    "!!!!!"/"....." success glyphs no longer appear in ping output, so
+    keying on them scores every ping as a failure (observed live:
+    preflight flagged all 12 leaf->leaf Lo1 pings while manual pings
+    from the same leaf succeeded). Returns 0 when no summary line is
+    present (command rejected, timeout, empty output).
+    """
+    m = re.search(r"(\d+) (?:packets )?received", text)
+    return int(m.group(1)) if m else 0
+
+
 def _preflight(plan: dict[str, Any], mgmt: dict[str, str]) -> None:
     """Check VTEP reachability before touching anything.
 
@@ -403,7 +418,7 @@ def _preflight(plan: dict[str, Any], mgmt: dict[str, str]) -> None:
                 if other == node:
                     continue
                 out = conn.send_command(f"ping {l1[other]}")
-                if "!!!" not in out:
+                if _ping_received(out) < 3:
                     unreachable.append(f"{node} -> {other} ({l1[other]}): no ping replies")
         except Exception as exc:
             unreachable.append(f"{node}: preflight failed: {exc}")
@@ -491,12 +506,7 @@ def apply_host_ip(node: str, mgmt_ip: str, ip: str, prefix_len: int, iface: str)
 def _host_ping(conn: Any, target: str, expect_reachable: bool) -> bool:
     """Ping `target` from a Linux host; return whether the result matches."""
     out = conn.send_command(f"ping -c 5 -W 2 {target}")
-    # busybox ping summary: "5 packets transmitted, 5 received, 0% packet loss"
-    received = 0
-    m = re.search(r"(\d+) (?:packets )?received", out)
-    if m:
-        received = int(m.group(1))
-    reachable = received >= 3
+    reachable = _ping_received(out) >= 3
     return reachable == expect_reachable
 
 
