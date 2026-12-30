@@ -14,6 +14,7 @@ dependencies = [
 
 [project.scripts]
 underlay = "arista_dc_lab_vxlan_base_topology.underlay:main"
+overlay = "arista_dc_lab_vxlan_base_topology.overlay:main"
 validate = "arista_dc_lab_vxlan_base_topology.validate:main"
 breakfix = "arista_dc_lab_vxlan_base_topology.breakfix:main"
 

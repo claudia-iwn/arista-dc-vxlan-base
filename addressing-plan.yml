@@ -200,15 +200,18 @@ overlay:
   # MLAG pairs. The peer link is the two Eth6/Eth7 veth pairs between
   # each pair (see peer_links above), LACP channel-group <channel>,
   # carried as a trunk. Keepalive runs over the management network
-  # (EOS `peer-address heartbeat <peer mgmt IP> vrf MGMT`); mgmt IPs
-  # are dynamic, so overlay.py resolves the peer's address at build
-  # time with `clab inspect`. Nothing to pin here.
+  # (EOS `peer-address heartbeat <peer mgmt IP>`); mgmt IPs are dynamic,
+  # so overlay.py resolves the peer's address at build time with
+  # `clab inspect`. Nothing to pin here.
   mlag:
     - { domain_id: MLAG-LEAF12, switches: [leaf1, leaf2], peer_link_channel: 100 }
     - { domain_id: MLAG-LEAF34, switches: [leaf3, leaf4], peer_link_channel: 100 }
   keepalive:
-    method: heartbeat-management   # peer-address heartbeat <peer mgmt IP> vrf MGMT
-    vrf: MGMT
+    method: heartbeat-management   # peer-address heartbeat <peer mgmt IP>
+    # No `vrf` keyword: cEOS keeps Management0 in the default VRF unless
+    # the topology sets CLAB_MGMT_VRF (this one does not). If you ever
+    # deploy with CLAB_MGMT_VRF, set `vrf: MGMT` here and overlay.py
+    # appends it to the heartbeat line.
 
   # Dual-homed host ports: the same channel-group / MLAG id on both
   # leaves of a pair. One id per device is enough (each leaf has at
