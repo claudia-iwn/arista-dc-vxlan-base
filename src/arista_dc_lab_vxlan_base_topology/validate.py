@@ -721,7 +721,6 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _run(args: argparse.Namespace) -> int:
-    args = parse_args(argv)
     plan = load_plan(find_plan(args.plan))
     only = {n.strip() for n in args.only.split(",")} if args.only else None
     switches = [n for n in switch_nodes(plan) if not only or n in only]
