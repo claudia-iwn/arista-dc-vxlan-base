@@ -97,7 +97,7 @@ const BOXES = [
     ["L2-only VXLAN (flood-and-learn, static HER flood lists)  ·  MLAG leaf pairs  ·  eBGP /31 underlay  ·  host subnets 192.168.10x.0/24", 9, false]] },
   { id: "legend", x: 0.6, y: 0.25, w: 15.8, h: 0.85, fill: null, lines: [
     ["Underlay: eBGP over /31 p2p links (grey solid lines, label = /31 subnet)  ·  Loopback0 = BGP router-id  ·  Loopback1 = VXLAN VTEP source (leaf .11-.14)", 7.5, false],
-    ["Overlay: VLAN->VNI 101->10101, 102->10102, 103->10103 (tenant-a)  ·  MLAG: leaf1+leaf2 = MLAG-LEAF12, leaf3+leaf4 = MLAG-LEAF34, peer-link Po100 (Eth6/7, red dashed) + heartbeat keepalive over mgmt  ·  host fill = VLAN (blue 101, yellow 102, orange 103)", 7.5, false]] },
+    ["Overlay: VLAN->VNI 101->10101, 102->10102, 103->10103 (tenant-a)  ·  MLAG: leaf1+leaf2 = MLAG-LEAF12, leaf3+leaf4 = MLAG-LEAF34, peer-link Po100 (Eth6/7, red dashed) + keepalive over control SVI Vlan4094  ·  host fill = VLAN (blue 101, yellow 102, orange 103)", 7.5, false]] },
 ];
 
 // Connectors. kind: "underlay" (grey solid), "peer" (red dashed),

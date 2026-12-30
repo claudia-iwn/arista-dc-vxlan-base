@@ -8,10 +8,9 @@ addressing-plan.yml) on top of a running underlay:
   * static HER flood lists: every leaf replicates BUM for each VNI to
     the other three leaves' Loopback1 VTEPs,
   * MLAG on leaf1+leaf2 and leaf3+leaf4: peer link Port-Channel100
-    from the Eth6/Eth7 veth pairs, keepalive over the management
-    network (`peer-address heartbeat <peer mgmt IP>` — cEOS keeps
-    Management0 in the default VRF unless the topology sets
-    CLAB_MGMT_VRF, so no `vrf` keyword is used),
+    from the Eth6/Eth7 veth pairs, keepalive over a dedicated control
+    SVI (VLAN 4094, one /31 per pair from the plan — the form proven
+    on this cEOS image in the old HER lab),
   * host attachment: single-homed hosts get an access port on the
     leaf's Eth1; dual-homed hosts get Port-Channel10 (`mlag 10`) from
     the leaf's Eth5, and their Linux side is an 802.3ad bond0 the
@@ -75,7 +74,7 @@ from .common import (
 MODE_SUMMARIES: dict[str, str] = {
     "l2-only": (
         "L2-only VXLAN (phase 1): single tenant, tenant VLANs -> VNIs, "
-        "MLAG leaf pairs with management-based keepalive, static HER flood "
+        "MLAG leaf pairs with control-SVI keepalive, static HER flood "
         "lists (each leaf floods BUM to the other three VTEPs), "
         "flood-and-learn MAC learning. No SVIs, no L3VNI, no VRF: no "
         "inter-VLAN or external routing."
@@ -285,27 +284,47 @@ def build_leaf_config(
         f"pair {pair['domain_id']} with {peer_switch}"
     )
 
-    # MLAG configuration: domain, peer link, heartbeat keepalive over the
-    # management network. cEOS puts Management0 in the default VRF unless
-    # the topology sets CLAB_MGMT_VRF, so the heartbeat normally carries no
-    # `vrf` keyword; the plan's overlay.keepalive.vrf is appended when set.
-    peer_mgmt = mgmt.get(peer_switch, "<peer-mgmt-ip>")
-    heartbeat = f"peer-address heartbeat {peer_mgmt}"
-    vrf = (ov.get("keepalive") or {}).get("vrf")
-    if vrf:
-        heartbeat += f" vrf {vrf}"
+    # MLAG configuration — the form proven on this cEOS image in the old
+    # HER lab (arista-ospf-her-labv5 configlets): a dedicated control SVI
+    # (VLAN 4094, one /31 per pair, from the plan) carries the keepalive,
+    # and `mlag configuration` names it with `local-interface` + the
+    # peer's address as `peer-address`. Do NOT use `peer-address
+    # heartbeat <ip>` instead: it only fills the heartbeat field in
+    # `show mlag` and leaves the state "Disabled" (peer-address 0.0.0.0,
+    # local-interface empty) — observed live on 2026-12-30.
+    control = pair.get("control") or {}
+    my_control = control.get(node)
+    peer_control = control.get(peer_switch)
+    if not my_control or not peer_control:
+        raise SystemExit(
+            f"overlay.mlag pair {pair['domain_id']!r} is missing control "
+            f"addresses for {node} and/or {peer_switch} — add them to "
+            f"addressing-plan.yml (one /31 per pair, e.g. 10.255.254.0/31)."
+        )
+    lines.append("vlan 4094")
+    lines.append("   name MLAG_CONTROL")
+    lines.append("")
+    lines.append("interface Vlan4094")
+    lines.append("   description MLAG_CONTROL")
+    lines.append("   no autostate")
+    lines.append(f"   ip address {my_control}")
+    lines.append("   no shutdown")
+    lines.append("")
+    lines.append("no spanning-tree vlan-id 4094")
+    lines.append("")
     lines.append("mlag configuration")
     lines.append(f"   domain-id {pair['domain_id']}")
+    lines.append("   local-interface Vlan4094")
+    lines.append(f"   peer-address {peer_control.split('/')[0]}")
     lines.append(f"   peer-link Port-Channel{channel}")
-    lines.append(f"   {heartbeat}")
     lines.append("   reload-delay mlag 30")
     lines.append("   reload-delay non-mlag 30")
     lines.append("   no shutdown")
     lines.append("")
     narration.append(
         f"mlag configuration: domain {pair['domain_id']}, peer-link "
-        f"Port-Channel{channel}, keepalive `{heartbeat}` (mgmt network, "
-        f"resolved from clab inspect at build time)"
+        f"Port-Channel{channel}, keepalive over control SVI Vlan4094 "
+        f"({node}={my_control}, peer {peer_switch}={peer_control})"
     )
 
     # Host-facing ports, derived from the topology attachment map.
@@ -493,12 +512,20 @@ def _verify_leaf(conn: Any, node: str) -> str:
 def apply_host_ip(node: str, mgmt_ip: str, ip: str, prefix_len: int, iface: str) -> str:
     conn = _connect("linux", mgmt_ip)
     try:
-        cmd = (
-            f"ip link set {iface} up; "
-            f"ip -o addr show dev {iface} 2>/dev/null | grep -q '{ip}/' || "
-            f"ip addr add {ip}/{prefix_len} dev {iface}"
-        )
-        add_out = conn.send_command(cmd)
+        def add_cmd(prefix: str) -> str:
+            return (
+                f"{prefix}ip link set {iface} up; "
+                f"{prefix}ip -o addr show dev {iface} 2>/dev/null | grep -q '{ip}/' || "
+                f"{prefix}ip addr add {ip}/{prefix_len} dev {iface}"
+            )
+
+        add_out = conn.send_command(add_cmd(""))
+        if "Operation not permitted" in add_out or "Permission denied" in add_out:
+            # The `admin` account is not root, so RTNETLINK denies address
+            # changes (live failure 2026-12-30: "ip: RTNETLINK answers:
+            # Operation not permitted" on all six hosts). The topology exec
+            # grants admin NOPASSWD sudo for exactly this; retry through it.
+            add_out = conn.send_command(add_cmd("sudo "))
         out = conn.send_command(f"ip -o addr show dev {iface}")
         if f"{ip}/" not in out:
             # Fail loudly with both outputs: a silent miss here would make
@@ -671,7 +698,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             "Overlay design to build (default: l2-only).\n"
             "  l2-only   L2-only VXLAN (phase 1, implemented): single\n"
             "            tenant, tenant VLANs -> VNIs, MLAG leaf pairs\n"
-            "            with management-based keepalive, static HER flood\n"
+            "            with control-SVI keepalive, static HER flood\n"
             "            lists, flood-and-learn MAC learning. No SVIs,\n"
             "            no L3VNI, no VRF: no inter-VLAN or external routing.\n"
             "  multicast (phase 2, planned): l2-only plus a multicast\n"

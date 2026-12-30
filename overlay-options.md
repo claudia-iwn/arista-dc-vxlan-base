@@ -25,7 +25,7 @@ Notes:
 **Phase 1 decisions.**
 
 - **BUM:** option 1, static HER. Each leaf's flood list for every VNI is the other three leaves' Loopback1 (`10.0.1.11`–`.14`). All four leaves carry all three VLANs, so the list is uniform and no per-leaf scoping is needed.
-- **MLAG:** in phase 1, on leaf1+leaf2 and leaf3+leaf4 (peer-link Ethernet6/7, management-based keepalive). Management IPs are dynamic, so the peer keepalive address is discovered at run time with `clab inspect`, same as `underlay.py` does.
+- **MLAG:** in phase 1, on leaf1+leaf2 and leaf3+leaf4 (peer-link Ethernet6/7, keepalive over a dedicated control SVI, VLAN 4094, one /31 per pair from `addressing-plan.yml`). The `peer-address heartbeat <mgmt IP>` form is CLI-accepted on cEOS but leaves `show mlag` state "Disabled" (observed live 2026-12-30); the control-SVI form (`local-interface Vlan4094` + `peer-address <peer /31>`) is what the old HER lab proved on this image.
 - **Host → VLAN mapping (spread):** host1→101, host2→102, host3→103, host4→101; mlag-host→102, mlag-host2→103. That gives VLAN 101 a pure cross-leaf test (leaf1↔leaf4, no MLAG) and VLANs 102/103 an MLAG+VXLAN test. Adjust as needed; the numbering itself stays in `addressing-plan.yml`.
 - **Host addressing:** static, starting at `.33` in each `192.168.10x.0/24` (matching the Loopback0/1 host range `.33`–`.38`).
 - **First tests:** same-VLAN cross-leaf ping (host1↔host4 on VLAN 101, traversing VXLAN via the spines), a negative cross-VLAN check (host1↔host2 must not bridge — no routing yet), the MLAG bond behaviour for the dual-homed hosts (host2↔mlag-host, host3↔mlag-host2), and a negative host→external check (no host can reach external1/external2 Loopback0s: phase 1 has no SVI/L3VNI and the hosts have no default route, so the overlay and the underlay/external space are deliberately unreachable from each other). All of these are asserted by `overlay --verify-only`.
@@ -47,7 +47,7 @@ Notes:
 - **One L3VNI per tenant.** Tenant-a uses `30001`. Tenant-b uses `30002`. Each L3VNI carries inter-VLAN routing within that tenant only. Leaf SVIs are the tenant gateways (`.1` in each subnet). Hosts get addresses from the tenant VLAN subnets in the overlay phase; the leaf↔host links stay as configured by the topology (single-homed `eth1`, dual-homed LACP `bond0`).
 - **Control plane: EVPN**, eBGP between leaves (spine as route reflector is not needed at this scale. Direct leaf-to-leaf eBGP sessions over the underlay are fine for 4 leaves; revisit if the fabric grows). Leaves reuse their underlay ASN. RD = `Loopback1:<VNI>`; RT import/export = `<tenant-id>:<VLAN>` (e.g. `1:101`), so tenant-a's three VLANs share a tenant boundary and tenant-b is isolated by its RT.
 - **No inter-tenant routing by default.** Tenant-a and tenant-b do not route to each other; both reach `external1`/`external2` via the borders. Add an explicit inter-tenant policy only if a use case appears.
-- **MLAG** on leaf pairs (1+2, 3+4) over the unnumbered peer links (Ethernet6/7). Dual-homed hosts (`mlag-host`, `mlag-host2`) bond `eth1`/`eth2` in LACP mode 802.3ad to both leaves of the pair; single-homed hosts attach to one leaf. MLAG peer keepalive uses the management network (no dedicated peer-link IP needed).
+- **MLAG** on leaf pairs (1+2, 3+4) over the unnumbered peer links (Ethernet6/7). Dual-homed hosts (`mlag-host`, `mlag-host2`) bond `eth1`/`eth2` in LACP mode 802.3ad to both leaves of the pair; single-homed hosts attach to one leaf. MLAG peer keepalive rides a dedicated control SVI (VLAN 4094, /31 per pair), the form proven on this cEOS image in the old HER lab.
 - **Data plane:** head-end replication for BUM traffic, ARP suppression via EVPN Type-2 routes, symmetric routing. The ingress VTEP replicates BUM packets to the remote VTEPs, so no IP multicast or rendezvous point is needed in the underlay. Flood-and-learn is the alternative, but it would require underlay multicast, so do not switch to it without adding PIM/RP. The gateway is the SVI `.1`, not the VTEP Loopback1. Loopback1 stays transport-only. Keep `maximum-paths 2` underlay ECMP so VXLAN packets can traverse either spine.
 
 ## Verified options for the next build step
@@ -66,7 +66,7 @@ Checked against the EOS 4.37 VXLAN and EVPN documentation and Arista's VXLAN con
 
 ## What the overlay build must still decide
 
-- MLAG system MAC / peer IP (management-based keepalive) and LACP system priority per host.
+- MLAG system MAC / peer IP (control-SVI keepalive over VLAN 4094) and LACP system priority per host.
 - DHCP relay vs. static host addressing in the tenant subnets (recommend static for lab determinism, starting at `.10`).
 - Whether `external1`/`external2` act as an upstream eBGP peer (they already have ASNs `65061`/`65062` and underlay sessions to the borders) and which tenant traffic may egress.
 - EVPN route-reflector decision if leaves grow beyond 4.

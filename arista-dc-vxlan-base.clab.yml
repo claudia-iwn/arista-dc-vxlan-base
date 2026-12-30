@@ -15,11 +15,12 @@
 #   alpine:latest  — pulled automatically by Docker/containerlab
 # Hosts use the stock Alpine image only. The topology `exec` below brings
 # up the data interface(s) (and builds the LACP bond on the dual-homed
-# hosts), then installs openssh+shadow via `apk`, creates the local
-# `admin` account (password `admin`) and starts sshd. No custom image,
-# binds or baked-in tools: LLDP/iperf are still on-demand `apk add`
-# inside a running host. Hosts need outbound internet on first deploy
-# for the `apk` install.
+# hosts), then installs openssh+shadow+sudo via `apk`, creates the local
+# `admin` account (password `admin`) with a NOPASSWD sudoers rule (the
+# account is not root, so runtime tools like overlay.py need sudo for
+# `ip addr add`), and starts sshd. No custom image, binds or baked-in
+# tools: LLDP/iperf are still on-demand `apk add` inside a running host.
+# Hosts need outbound internet on first deploy for the `apk` install.
 
 name: arista-dc-vxlan-base
 
@@ -116,9 +117,10 @@ topology:
       exec:
         - ip link set eth1 mtu 1500
         - ip link set eth1 up
-        - apk add --no-cache openssh shadow
+        - apk add --no-cache openssh shadow sudo
         - sh -c "id admin >/dev/null 2>&1 || adduser -D -s /bin/sh -h /home/admin admin"
         - sh -c "echo 'admin:admin' | chpasswd"
+        - sh -c "grep -q '^admin ALL' /etc/sudoers || echo 'admin ALL=(ALL) NOPASSWD: ALL' >> /etc/sudoers"
         - ssh-keygen -A
         - sh -c "sed -i -E 's/^#?PasswordAuthentication.*/PasswordAuthentication yes/' /etc/ssh/sshd_config; grep -q '^PasswordAuthentication' /etc/ssh/sshd_config || echo 'PasswordAuthentication yes' >> /etc/ssh/sshd_config"
         - sh -c "sed -i -E 's/^#?PermitRootLogin.*/PermitRootLogin no/' /etc/ssh/sshd_config; grep -q '^PermitRootLogin' /etc/ssh/sshd_config || echo 'PermitRootLogin no' >> /etc/ssh/sshd_config"
@@ -135,9 +137,10 @@ topology:
       exec:
         - ip link set eth1 mtu 1500
         - ip link set eth1 up
-        - apk add --no-cache openssh shadow
+        - apk add --no-cache openssh shadow sudo
         - sh -c "id admin >/dev/null 2>&1 || adduser -D -s /bin/sh -h /home/admin admin"
         - sh -c "echo 'admin:admin' | chpasswd"
+        - sh -c "grep -q '^admin ALL' /etc/sudoers || echo 'admin ALL=(ALL) NOPASSWD: ALL' >> /etc/sudoers"
         - ssh-keygen -A
         - sh -c "sed -i -E 's/^#?PasswordAuthentication.*/PasswordAuthentication yes/' /etc/ssh/sshd_config; grep -q '^PasswordAuthentication' /etc/ssh/sshd_config || echo 'PasswordAuthentication yes' >> /etc/ssh/sshd_config"
         - sh -c "sed -i -E 's/^#?PermitRootLogin.*/PermitRootLogin no/' /etc/ssh/sshd_config; grep -q '^PermitRootLogin' /etc/ssh/sshd_config || echo 'PermitRootLogin no' >> /etc/ssh/sshd_config"
@@ -154,9 +157,10 @@ topology:
       exec:
         - ip link set eth1 mtu 1500
         - ip link set eth1 up
-        - apk add --no-cache openssh shadow
+        - apk add --no-cache openssh shadow sudo
         - sh -c "id admin >/dev/null 2>&1 || adduser -D -s /bin/sh -h /home/admin admin"
         - sh -c "echo 'admin:admin' | chpasswd"
+        - sh -c "grep -q '^admin ALL' /etc/sudoers || echo 'admin ALL=(ALL) NOPASSWD: ALL' >> /etc/sudoers"
         - ssh-keygen -A
         - sh -c "sed -i -E 's/^#?PasswordAuthentication.*/PasswordAuthentication yes/' /etc/ssh/sshd_config; grep -q '^PasswordAuthentication' /etc/ssh/sshd_config || echo 'PasswordAuthentication yes' >> /etc/ssh/sshd_config"
         - sh -c "sed -i -E 's/^#?PermitRootLogin.*/PermitRootLogin no/' /etc/ssh/sshd_config; grep -q '^PermitRootLogin' /etc/ssh/sshd_config || echo 'PermitRootLogin no' >> /etc/ssh/sshd_config"
@@ -173,9 +177,10 @@ topology:
       exec:
         - ip link set eth1 mtu 1500
         - ip link set eth1 up
-        - apk add --no-cache openssh shadow
+        - apk add --no-cache openssh shadow sudo
         - sh -c "id admin >/dev/null 2>&1 || adduser -D -s /bin/sh -h /home/admin admin"
         - sh -c "echo 'admin:admin' | chpasswd"
+        - sh -c "grep -q '^admin ALL' /etc/sudoers || echo 'admin ALL=(ALL) NOPASSWD: ALL' >> /etc/sudoers"
         - ssh-keygen -A
         - sh -c "sed -i -E 's/^#?PasswordAuthentication.*/PasswordAuthentication yes/' /etc/ssh/sshd_config; grep -q '^PasswordAuthentication' /etc/ssh/sshd_config || echo 'PasswordAuthentication yes' >> /etc/ssh/sshd_config"
         - sh -c "sed -i -E 's/^#?PermitRootLogin.*/PermitRootLogin no/' /etc/ssh/sshd_config; grep -q '^PermitRootLogin' /etc/ssh/sshd_config || echo 'PermitRootLogin no' >> /etc/ssh/sshd_config"
@@ -205,9 +210,10 @@ topology:
         - ip link set eth1 up
         - ip link set eth2 up
         - ip link set bond0 up
-        - apk add --no-cache openssh shadow
+        - apk add --no-cache openssh shadow sudo
         - sh -c "id admin >/dev/null 2>&1 || adduser -D -s /bin/sh -h /home/admin admin"
         - sh -c "echo 'admin:admin' | chpasswd"
+        - sh -c "grep -q '^admin ALL' /etc/sudoers || echo 'admin ALL=(ALL) NOPASSWD: ALL' >> /etc/sudoers"
         - ssh-keygen -A
         - sh -c "sed -i -E 's/^#?PasswordAuthentication.*/PasswordAuthentication yes/' /etc/ssh/sshd_config; grep -q '^PasswordAuthentication' /etc/ssh/sshd_config || echo 'PasswordAuthentication yes' >> /etc/ssh/sshd_config"
         - sh -c "sed -i -E 's/^#?PermitRootLogin.*/PermitRootLogin no/' /etc/ssh/sshd_config; grep -q '^PermitRootLogin' /etc/ssh/sshd_config || echo 'PermitRootLogin no' >> /etc/ssh/sshd_config"
@@ -233,9 +239,10 @@ topology:
         - ip link set eth1 up
         - ip link set eth2 up
         - ip link set bond0 up
-        - apk add --no-cache openssh shadow
+        - apk add --no-cache openssh shadow sudo
         - sh -c "id admin >/dev/null 2>&1 || adduser -D -s /bin/sh -h /home/admin admin"
         - sh -c "echo 'admin:admin' | chpasswd"
+        - sh -c "grep -q '^admin ALL' /etc/sudoers || echo 'admin ALL=(ALL) NOPASSWD: ALL' >> /etc/sudoers"
         - ssh-keygen -A
         - sh -c "sed -i -E 's/^#?PasswordAuthentication.*/PasswordAuthentication yes/' /etc/ssh/sshd_config; grep -q '^PasswordAuthentication' /etc/ssh/sshd_config || echo 'PasswordAuthentication yes' >> /etc/ssh/sshd_config"
         - sh -c "sed -i -E 's/^#?PermitRootLogin.*/PermitRootLogin no/' /etc/ssh/sshd_config; grep -q '^PermitRootLogin' /etc/ssh/sshd_config || echo 'PermitRootLogin no' >> /etc/ssh/sshd_config"
