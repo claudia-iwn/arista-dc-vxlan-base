@@ -59,6 +59,7 @@ from .common import (
     discover_nodes,
     find_plan,
     load_plan,
+    plan_path_type,
     prompt,
     send_config_checked,
     start_tee,
@@ -658,7 +659,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             "            Not implemented yet."
         ),
     )
-    parser.add_argument("--plan", default=None, help="Path to addressing-plan.yml.")
+    parser.add_argument("--plan", type=plan_path_type, default=None,
+                        help="Path to addressing-plan.yml.")
     parser.add_argument("--lab", default="arista-dc-vxlan-base", help="Containerlab lab name.")
     parser.add_argument("--dry-run", action="store_true",
                         help="Narrate and print configs only; no discovery, no SSH.")

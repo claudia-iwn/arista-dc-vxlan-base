@@ -18,6 +18,7 @@ common never fails on a missing dependency until it is used.
 
 from __future__ import annotations
 
+import argparse
 import json
 import subprocess
 import sys
@@ -88,9 +89,22 @@ MODE_SUMMARIES: dict[str, str] = {
 
 # ---------------------------------------------------------------- plan
 
+def plan_path_type(value: str) -> Path:
+    """argparse ``type=`` for --plan: reject a missing file with an
+    argparse error (standard `usage: ... error:` formatting, exit 2)
+    instead of letting load_plan raise FileNotFoundError later."""
+    path = Path(value)
+    if not path.is_file():
+        raise argparse.ArgumentTypeError(f"plan file not found: {value}")
+    return path
+
+
 def find_plan(explicit: str | None) -> Path:
     if explicit:
-        return Path(explicit)
+        path = Path(explicit)
+        if not path.is_file():
+            raise SystemExit(f"--plan file not found: {explicit}")
+        return path
     here = Path(__file__).resolve()
     candidates = [Path.cwd() / "addressing-plan.yml", here.parents[2] / "addressing-plan.yml"]
     for candidate in candidates:
@@ -107,8 +121,15 @@ def load_plan(path: Path) -> dict[str, Any]:
         import yaml
     except ImportError:
         raise SystemExit("PyYAML is required: run `uv sync` (or pip install pyyaml).")
-    with path.open() as fh:
-        plan = yaml.safe_load(fh)
+    try:
+        with path.open() as fh:
+            plan = yaml.safe_load(fh)
+    except OSError as exc:
+        raise SystemExit(f"cannot read plan {path}: {exc}") from None
+    except yaml.YAMLError as exc:
+        raise SystemExit(f"plan {path} is not valid YAML: {exc}") from None
+    if not isinstance(plan, dict):
+        raise SystemExit(f"plan {path} is empty or not a mapping")
     for key in ("loopback0", "asns", "links", "underlay"):
         if key not in plan:
             raise SystemExit(f"addressing plan {path} is missing required key: {key}")
@@ -272,23 +293,34 @@ def prompt(question: str, default: bool = True) -> bool:
 
 
 class Tee:
-    """Mirror writes to the real stdout and a log file."""
+    """Mirror writes to the real stdout and a log file.
+
+    After close() the tee detaches: sys.stdout is restored to the real
+    stream and any further write/flush goes to the real stream only.
+    A closed Tee never raises on the closed log file, so interpreter
+    shutdown (or a stray write) cannot produce a traceback.
+    """
 
     def __init__(self, stream: TextIO, path: Path):
         self._stream = stream
-        self._file = path.open("a", encoding="utf-8")
+        self._file: TextIO | None = path.open("a", encoding="utf-8")
 
     def write(self, data: str) -> int:
         self._stream.write(data)
-        self._file.write(data)
+        if self._file is not None:
+            try:
+                self._file.write(data)
+            except ValueError:
+                pass  # file closed underneath us; real stream still got it
         return len(data)
 
     def flush(self) -> None:
         self._stream.flush()
-        try:
-            self._file.flush()
-        except ValueError:
-            pass  # file already closed (interpreter shutdown flush)
+        if self._file is not None:
+            try:
+                self._file.flush()
+            except ValueError:
+                pass  # file already closed (interpreter shutdown flush)
 
     def close(self) -> None:
         # Restore the real stdout before closing, so a later flush at
@@ -296,9 +328,12 @@ class Tee:
         if sys.stdout is self:
             sys.stdout = self._stream  # type: ignore[assignment]
         try:
-            self._file.flush()
+            if self._file is not None:
+                self._file.flush()
         finally:
-            self._file.close()
+            if self._file is not None:
+                self._file.close()
+                self._file = None
 
 
 def start_tee(path: Path) -> Tee:

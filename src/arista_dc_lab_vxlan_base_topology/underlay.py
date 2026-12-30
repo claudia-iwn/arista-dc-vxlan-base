@@ -63,6 +63,7 @@ from .common import (
     host_nodes,
     load_plan,
     neighbours_by_node,
+    plan_path_type,
     prompt,
     send_config_checked,
     switch_nodes,
@@ -402,7 +403,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument("--mode", required=True, choices=["ospf", "ebgp", "ebgp-unnumbered"],
                         help="Underlay variant to build.")
-    parser.add_argument("--plan", default=None, help="Path to addressing-plan.yml.")
+    parser.add_argument("--plan", type=plan_path_type, default=None,
+                        help="Path to addressing-plan.yml.")
     parser.add_argument("--lab", default="arista-dc-vxlan-base", help="Containerlab lab name.")
     parser.add_argument("--dry-run", action="store_true",
                         help="Narrate and print configs only; no discovery, no SSH.")

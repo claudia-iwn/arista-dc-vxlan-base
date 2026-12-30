@@ -1,0 +1,5 @@
+# overlay report: reports/overlay-20261229-184920.txt
+# date: 2026-12-29 18:49:20 -0800
+# plan: /nonexistent.yml
+# lab: arista-dc-vxlan-base
+# ------------------------------------------------------------

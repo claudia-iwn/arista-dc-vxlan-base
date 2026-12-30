@@ -1,0 +1,353 @@
+# overlay report: reports/overlay-20261229-184913.txt
+# date: 2026-12-29 18:49:13 -0800
+# plan: addressing-plan.yml (auto)
+# lab: arista-dc-vxlan-base
+# note: gate-test
+# ------------------------------------------------------------
+# overlay report: reports/overlay-20261229-184913.txt
+# date: 2026-12-29 18:49:13 -0800
+# plan: addressing-plan.yml (auto)
+# lab: arista-dc-vxlan-base
+# ------------------------------------------------------------
+# overlay report: reports/overlay-20261229-184913.txt
+# date: 2026-12-29 18:49:13 -0800
+# plan: /nonexistent.yml
+# lab: arista-dc-vxlan-base
+# ------------------------------------------------------------
+# overlay report: reports/overlay-20261229-184913.txt
+# date: 2026-12-29 18:49:13 -0800
+# plan: addressing-plan.yml (auto)
+# lab: arista-dc-vxlan-base
+# note: ok
+# ------------------------------------------------------------
+=== Overlay build: phase 1 tenant 'tenant-a' (plan: addressing-plan.yml) ===
+Mode: l2-only — L2-only VXLAN (phase 1): single tenant, tenant VLANs -> VNIs, MLAG leaf pairs with management-based keepalive, static HER flood lists (each leaf floods BUM to the other three VTEPs), flood-and-learn MAC learning. No SVIs, no L3VNI, no VRF: no inter-VLAN or external routing.
+Leaves: leaf1, leaf2, leaf3, leaf4
+Hosts: host1, host2, host3, host4, mlag-host, mlag-host2
+VLANs -> VNIs: 101->10101, 102->10102, 103->10103
+DRY RUN: no connections will be made.
+
+
+--- Leaves ---
+
+[1/4] leaf1 (dry-run)
+    - VLANs 101, 102, 103 for tenant 'tenant-a' (same set on every leaf)
+    - Vxlan1: source Loopback1 (10.0.1.11), udp-port 4789; VNIs 101->10101, 102->10102, 103->10103; static HER flood list for each VNI: 10.0.1.12, 10.0.1.13, 10.0.1.14
+    - MLAG peer link: Ethernet6, Ethernet7 -> Port-Channel100 (trunk), pair MLAG-LEAF12 with leaf2
+    - mlag configuration: domain MLAG-LEAF12, peer-link Port-Channel100, keepalive `peer-address heartbeat <peer-mgmt-ip>` (mgmt network, resolved from clab inspect at build time)
+    - host1: single-homed, access VLAN 101 (192.168.101.33 on eth1)
+    - mlag-host: dual-homed, Port-Channel10 (mlag 10) access VLAN 102, host side bond0 (192.168.102.34)
+    Config:
+      vlan 101
+         name tenant-a-101
+      vlan 102
+         name tenant-a-102
+      vlan 103
+         name tenant-a-103
+      
+      interface Vxlan1
+         vxlan source-interface Loopback1
+         vxlan udp-port 4789
+         vxlan vlan 101 vni 10101
+         vxlan vlan 101 flood vtep 10.0.1.12,10.0.1.13,10.0.1.14
+         vxlan vlan 102 vni 10102
+         vxlan vlan 102 flood vtep 10.0.1.12,10.0.1.13,10.0.1.14
+         vxlan vlan 103 vni 10103
+         vxlan vlan 103 flood vtep 10.0.1.12,10.0.1.13,10.0.1.14
+      
+      interface Ethernet6
+         description MLAG_PEER_MEMBER_TO_LEAF2
+         channel-group 100 mode active
+         no shutdown
+      
+      interface Ethernet7
+         description MLAG_PEER_MEMBER_TO_LEAF2
+         channel-group 100 mode active
+         no shutdown
+      
+      interface Port-Channel100
+         description MLAG_PEER_LINK_TO_LEAF2
+         switchport
+         switchport mode trunk
+         no shutdown
+      
+      mlag configuration
+         domain-id MLAG-LEAF12
+         peer-link Port-Channel100
+         peer-address heartbeat <peer-mgmt-ip>
+         reload-delay mlag 30
+         reload-delay non-mlag 30
+         no shutdown
+      
+      interface Ethernet1
+         description HOST_HOST1
+         switchport
+         switchport mode access
+         switchport access vlan 101
+         spanning-tree portfast
+         no shutdown
+      
+      interface Ethernet5
+         description HOST_MLAG-HOST_BOND_MEMBER
+         channel-group 10 mode active
+         no shutdown
+      
+      interface Port-Channel10
+         description HOST_MLAG-HOST_MLAG
+         switchport
+         switchport mode access
+         switchport access vlan 102
+         mlag 10
+         spanning-tree portfast
+         no shutdown
+      
+    (dry run: skipped)
+
+[2/4] leaf2 (dry-run)
+    - VLANs 101, 102, 103 for tenant 'tenant-a' (same set on every leaf)
+    - Vxlan1: source Loopback1 (10.0.1.12), udp-port 4789; VNIs 101->10101, 102->10102, 103->10103; static HER flood list for each VNI: 10.0.1.11, 10.0.1.13, 10.0.1.14
+    - MLAG peer link: Ethernet6, Ethernet7 -> Port-Channel100 (trunk), pair MLAG-LEAF12 with leaf1
+    - mlag configuration: domain MLAG-LEAF12, peer-link Port-Channel100, keepalive `peer-address heartbeat <peer-mgmt-ip>` (mgmt network, resolved from clab inspect at build time)
+    - host2: single-homed, access VLAN 102 (192.168.102.33 on eth1)
+    - mlag-host: dual-homed, Port-Channel10 (mlag 10) access VLAN 102, host side bond0 (192.168.102.34)
+    Config:
+      vlan 101
+         name tenant-a-101
+      vlan 102
+         name tenant-a-102
+      vlan 103
+         name tenant-a-103
+      
+      interface Vxlan1
+         vxlan source-interface Loopback1
+         vxlan udp-port 4789
+         vxlan vlan 101 vni 10101
+         vxlan vlan 101 flood vtep 10.0.1.11,10.0.1.13,10.0.1.14
+         vxlan vlan 102 vni 10102
+         vxlan vlan 102 flood vtep 10.0.1.11,10.0.1.13,10.0.1.14
+         vxlan vlan 103 vni 10103
+         vxlan vlan 103 flood vtep 10.0.1.11,10.0.1.13,10.0.1.14
+      
+      interface Ethernet6
+         description MLAG_PEER_MEMBER_TO_LEAF1
+         channel-group 100 mode active
+         no shutdown
+      
+      interface Ethernet7
+         description MLAG_PEER_MEMBER_TO_LEAF1
+         channel-group 100 mode active
+         no shutdown
+      
+      interface Port-Channel100
+         description MLAG_PEER_LINK_TO_LEAF1
+         switchport
+         switchport mode trunk
+         no shutdown
+      
+      mlag configuration
+         domain-id MLAG-LEAF12
+         peer-link Port-Channel100
+         peer-address heartbeat <peer-mgmt-ip>
+         reload-delay mlag 30
+         reload-delay non-mlag 30
+         no shutdown
+      
+      interface Ethernet1
+         description HOST_HOST2
+         switchport
+         switchport mode access
+         switchport access vlan 102
+         spanning-tree portfast
+         no shutdown
+      
+      interface Ethernet5
+         description HOST_MLAG-HOST_BOND_MEMBER
+         channel-group 10 mode active
+         no shutdown
+      
+      interface Port-Channel10
+         description HOST_MLAG-HOST_MLAG
+         switchport
+         switchport mode access
+         switchport access vlan 102
+         mlag 10
+         spanning-tree portfast
+         no shutdown
+      
+    (dry run: skipped)
+
+[3/4] leaf3 (dry-run)
+    - VLANs 101, 102, 103 for tenant 'tenant-a' (same set on every leaf)
+    - Vxlan1: source Loopback1 (10.0.1.13), udp-port 4789; VNIs 101->10101, 102->10102, 103->10103; static HER flood list for each VNI: 10.0.1.11, 10.0.1.12, 10.0.1.14
+    - MLAG peer link: Ethernet6, Ethernet7 -> Port-Channel100 (trunk), pair MLAG-LEAF34 with leaf4
+    - mlag configuration: domain MLAG-LEAF34, peer-link Port-Channel100, keepalive `peer-address heartbeat <peer-mgmt-ip>` (mgmt network, resolved from clab inspect at build time)
+    - host3: single-homed, access VLAN 103 (192.168.103.33 on eth1)
+    - mlag-host2: dual-homed, Port-Channel10 (mlag 10) access VLAN 103, host side bond0 (192.168.103.34)
+    Config:
+      vlan 101
+         name tenant-a-101
+      vlan 102
+         name tenant-a-102
+      vlan 103
+         name tenant-a-103
+      
+      interface Vxlan1
+         vxlan source-interface Loopback1
+         vxlan udp-port 4789
+         vxlan vlan 101 vni 10101
+         vxlan vlan 101 flood vtep 10.0.1.11,10.0.1.12,10.0.1.14
+         vxlan vlan 102 vni 10102
+         vxlan vlan 102 flood vtep 10.0.1.11,10.0.1.12,10.0.1.14
+         vxlan vlan 103 vni 10103
+         vxlan vlan 103 flood vtep 10.0.1.11,10.0.1.12,10.0.1.14
+      
+      interface Ethernet6
+         description MLAG_PEER_MEMBER_TO_LEAF4
+         channel-group 100 mode active
+         no shutdown
+      
+      interface Ethernet7
+         description MLAG_PEER_MEMBER_TO_LEAF4
+         channel-group 100 mode active
+         no shutdown
+      
+      interface Port-Channel100
+         description MLAG_PEER_LINK_TO_LEAF4
+         switchport
+         switchport mode trunk
+         no shutdown
+      
+      mlag configuration
+         domain-id MLAG-LEAF34
+         peer-link Port-Channel100
+         peer-address heartbeat <peer-mgmt-ip>
+         reload-delay mlag 30
+         reload-delay non-mlag 30
+         no shutdown
+      
+      interface Ethernet1
+         description HOST_HOST3
+         switchport
+         switchport mode access
+         switchport access vlan 103
+         spanning-tree portfast
+         no shutdown
+      
+      interface Ethernet5
+         description HOST_MLAG-HOST2_BOND_MEMBER
+         channel-group 10 mode active
+         no shutdown
+      
+      interface Port-Channel10
+         description HOST_MLAG-HOST2_MLAG
+         switchport
+         switchport mode access
+         switchport access vlan 103
+         mlag 10
+         spanning-tree portfast
+         no shutdown
+      
+    (dry run: skipped)
+
+[4/4] leaf4 (dry-run)
+    - VLANs 101, 102, 103 for tenant 'tenant-a' (same set on every leaf)
+    - Vxlan1: source Loopback1 (10.0.1.14), udp-port 4789; VNIs 101->10101, 102->10102, 103->10103; static HER flood list for each VNI: 10.0.1.11, 10.0.1.12, 10.0.1.13
+    - MLAG peer link: Ethernet6, Ethernet7 -> Port-Channel100 (trunk), pair MLAG-LEAF34 with leaf3
+    - mlag configuration: domain MLAG-LEAF34, peer-link Port-Channel100, keepalive `peer-address heartbeat <peer-mgmt-ip>` (mgmt network, resolved from clab inspect at build time)
+    - host4: single-homed, access VLAN 101 (192.168.101.34 on eth1)
+    - mlag-host2: dual-homed, Port-Channel10 (mlag 10) access VLAN 103, host side bond0 (192.168.103.34)
+    Config:
+      vlan 101
+         name tenant-a-101
+      vlan 102
+         name tenant-a-102
+      vlan 103
+         name tenant-a-103
+      
+      interface Vxlan1
+         vxlan source-interface Loopback1
+         vxlan udp-port 4789
+         vxlan vlan 101 vni 10101
+         vxlan vlan 101 flood vtep 10.0.1.11,10.0.1.12,10.0.1.13
+         vxlan vlan 102 vni 10102
+         vxlan vlan 102 flood vtep 10.0.1.11,10.0.1.12,10.0.1.13
+         vxlan vlan 103 vni 10103
+         vxlan vlan 103 flood vtep 10.0.1.11,10.0.1.12,10.0.1.13
+      
+      interface Ethernet6
+         description MLAG_PEER_MEMBER_TO_LEAF3
+         channel-group 100 mode active
+         no shutdown
+      
+      interface Ethernet7
+         description MLAG_PEER_MEMBER_TO_LEAF3
+         channel-group 100 mode active
+         no shutdown
+      
+      interface Port-Channel100
+         description MLAG_PEER_LINK_TO_LEAF3
+         switchport
+         switchport mode trunk
+         no shutdown
+      
+      mlag configuration
+         domain-id MLAG-LEAF34
+         peer-link Port-Channel100
+         peer-address heartbeat <peer-mgmt-ip>
+         reload-delay mlag 30
+         reload-delay non-mlag 30
+         no shutdown
+      
+      interface Ethernet1
+         description HOST_HOST4
+         switchport
+         switchport mode access
+         switchport access vlan 101
+         spanning-tree portfast
+         no shutdown
+      
+      interface Ethernet5
+         description HOST_MLAG-HOST2_BOND_MEMBER
+         channel-group 10 mode active
+         no shutdown
+      
+      interface Port-Channel10
+         description HOST_MLAG-HOST2_MLAG
+         switchport
+         switchport mode access
+         switchport access vlan 103
+         mlag 10
+         spanning-tree portfast
+         no shutdown
+      
+    (dry run: skipped)
+
+--- Hosts (static IPs in the tenant VLANs) ---
+
+[1/6] host1 (dry-run)
+    - Set 192.168.101.33/24 on eth1 (VLAN 101)
+    (dry run: skipped)
+
+[2/6] host2 (dry-run)
+    - Set 192.168.102.33/24 on eth1 (VLAN 102)
+    (dry run: skipped)
+
+[3/6] host3 (dry-run)
+    - Set 192.168.103.33/24 on eth1 (VLAN 103)
+    (dry run: skipped)
+
+[4/6] host4 (dry-run)
+    - Set 192.168.101.34/24 on eth1 (VLAN 101)
+    (dry run: skipped)
+
+[5/6] mlag-host (dry-run)
+    - Set 192.168.102.34/24 on bond0 (VLAN 102)
+    (dry run: skipped)
+
+[6/6] mlag-host2 (dry-run)
+    - Set 192.168.103.34/24 on bond0 (VLAN 103)
+    (dry run: skipped)
+
+=== Build summary ===
+Overlay built (l2-only): L2-only VXLAN (phase 1): single tenant, tenant VLANs -> VNIs, MLAG leaf pairs with management-based keepalive, static HER flood lists (each leaf floods BUM to the other three VTEPs), flood-and-learn MAC learning. No SVIs, no L3VNI, no VRF: no inter-VLAN or external routing. Phase roadmap: see overlay-options.md.
+Next: persist with `clab save`, then re-run `uv run overlay --verify-only` anytime to re-check MLAG, VNIs and the host ping matrix.

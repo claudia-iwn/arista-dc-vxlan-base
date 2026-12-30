@@ -42,6 +42,7 @@ from .underlay import (
     neighbours_by_node,
     prompt,
 )
+from .common import plan_path_type
 from .validate import (
     bgp_established,
     check_node,
@@ -943,7 +944,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument("--mode", required=True, choices=["ospf", "ebgp"],
                         help="Underlay variant the lab is built with.")
-    parser.add_argument("--plan", default=None, help="Path to addressing-plan.yml.")
+    parser.add_argument("--plan", type=plan_path_type, default=None,
+                        help="Path to addressing-plan.yml.")
     parser.add_argument("--lab", default="arista-dc-vxlan-base", help="Containerlab lab name.")
     parser.add_argument("--scenario", default=None, help="Scenario id (see --list).")
     parser.add_argument("--all", action="store_true", help="Work through every scenario for the mode.")
