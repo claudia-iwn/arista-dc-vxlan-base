@@ -2,6 +2,8 @@
 
 16 nodes, 28 links. Every link is a `veth` pair at MTU **9214**.
 
+A rendered drawing of the phase 1 overlay (underlay `/31` subnets, Loopback0/1, VLAN→VNI, MLAG, host subnets) lives in [`topology-phase1.jpg`](topology-phase1.jpg); its rebuildable source is [`scripts/build-topology-diagram.js`](scripts/build-topology-diagram.js).
+
 No `mgmt-ipv4` is set: there is no `mgmt:` block, so containerlab's default management network applies (`172.20.20.0/24`, `eth0`) and Docker assigns each node a management address dynamically, use `clab inspect` after deploy to see them. The topology file contains commented-out `mgmt-ipv4` lines as a pinned-address example only. Node labels show the published host SSH port instead. Edge labels give the interface pair, e.g. `eth1 – eth3` means `spine1:eth1` ↔ `leaf1:eth3`.
 
 Hosts are stock `alpine:latest` with no fabric IP yet, the topology brings up `eth1` (single-homed) or the LACP `bond0` (dual-homed) and sets up SSH login as `admin`/`admin` (see README).

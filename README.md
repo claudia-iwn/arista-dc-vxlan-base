@@ -44,7 +44,7 @@ Alpine hosts: the topology `exec` does all of this inside the stock `alpine:late
 
 ## Topology diagram
 
-See [`topology.md`](topology.md) for a Mermaid diagram of all 16 nodes and 28 links, with published SSH ports and interface pairs on every link. Management IPs are assigned dynamically, get them from `clab inspect` after deploy.
+See [`topology.md`](topology.md) for a Mermaid diagram of all 16 nodes and 28 links, with published SSH ports and interface pairs on every link. [`topology-phase1.jpg`](topology-phase1.jpg) shows the phase 1 overlay as drawn: underlay `/31` subnets on every link, Loopback0/Loopback1 addresses, VLAN→VNI mapping, MLAG peer links and the host subnets. Management IPs are assigned dynamically, get them from `clab inspect` after deploy.
 
 ## Minimum needed, versions and prerequisites
 
@@ -153,7 +153,7 @@ Fabric IP addresses/routes, VLANs and gateways are your design to add, the topol
 
 The base topology boots unconfigured. The design docs and build script in this repo build the underlay and overlay on top of it.
 
-**Clone the repo first if you want to build or verify the underlay.** Deploying from the URL is enough for the bare topology, but the build and verification work needs the scripts and docs in a local working copy. Clone into `github-remote/arista-dc-vxlan-base/` (see [Deploy, from a local clone](#from-a-local-clone)), then run `uv sync` from the clone root. The build script lives in `src/arista_dc_lab_vxlan_base_topology/underlay.py`, exposed as the `underlay` command by `pyproject.toml`, and reads `addressing-plan.yml` from the repo root. Post-build validation for OSPF and eBGP `/31` is built in `validate.py`, exposed as the `validate` command. If the lab was built with the other protocol, `validate` stops early with a wrong-mode message instead of failing every adjacency check. Validation for eBGP unnumbered is still planned. Break/fix practice is built in `breakfix.py`, exposed as the `breakfix` command: it applies one controlled fault at a time to a lab that passes `validate`, confirms the symptom, and waits while you diagnose and fix it.
+**Clone the repo first if you want to build or verify the underlay.** Deploying from the URL is enough for the bare topology, but the build and verification work needs the scripts and docs in a local working copy. Clone into `github-remote/arista-dc-vxlan-base/` (see [Deploy, from a local clone](#from-a-local-clone)), then run `uv sync` from the clone root. The build script lives in `src/arista_dc_lab_vxlan_base_topology/underlay.py`, exposed as the `underlay` command by `pyproject.toml`, and reads `addressing-plan.yml` from the repo root. Post-build validation for OSPF and eBGP `/31` is built in `validate.py`, exposed as the `validate` command. If the lab was built with the other protocol, `validate` stops early with a wrong-mode message instead of failing every adjacency check. Validation for eBGP unnumbered is still planned. Break/fix practice is built in `breakfix.py`, exposed as the `breakfix` command: it applies one controlled fault at a time to a lab that passes `validate`, confirms the symptom, and waits while you diagnose and fix it. The phase 1 overlay (single tenant, L2-only VXLAN, static HER flood list, MLAG) is built by `overlay.py`, exposed as the `overlay` command: it reads the overlay section of `addressing-plan.yml` plus the host-to-leaf attachment map from the topology file, configures the four leaves, sets the host IPs, and verifies MLAG state, the VNI table and a host ping matrix (including the negative cross-VLAN check).
 
 - [`addressing-plan.yml`](addressing-plan.yml): source of truth for every loopback, link, ASN, tenant, VLAN and VNI.
 - [`addressing-and-numbering-plan.md`](addressing-and-numbering-plan.md): how the numbering reads at a glance.
@@ -172,6 +172,8 @@ uv run validate --mode ebgp              # post-build checks for a built eBGP /3
 uv run validate --mode ebgp-unnumbered   # post-build checks for a built unnumbered eBGP underlay
 uv run breakfix --mode ospf --list       # break/fix scenarios for a passing OSPF lab
 uv run breakfix --mode ospf              # pick a fault, diagnose and fix it, then re-verify
+uv run overlay --dry-run                 # narrate the phase 1 overlay configs, change nothing
+uv run overlay --yes                     # apply the overlay to the four leaves + host IPs, verify
 ```
 
 The script discovers management IPs with `clab inspect` at run time. Hosts are not configured. Their Loopback0 addresses `.33` to `.38` stay reserved for possible future VXLAN host-to-host use. Use `--configure-hosts` to set them on `lo` anyway. Switches are saved with `write memory` by default, use `--no-save` for running-config only. `write memory` persists inside the container, run `clab save` afterwards to export the configs for a redeploy.
@@ -182,14 +184,18 @@ The script discovers management IPs with `clab inspect` at run time. Hosts are n
 .
 ├── README.md
 ├── topology.md                     # Mermaid diagram with SSH ports and interfaces
+├── topology-phase1.jpg              # phase 1 overlay diagram (underlay /31s, VTEPs, VLANs, MLAG)
 ├── addressing-plan.yml             # numbering source of truth
 ├── addressing-and-numbering-plan.md
 ├── underlay-options.md
 ├── overlay-options.md
 ├── src/arista_dc_lab_vxlan_base_topology/underlay.py  # guided underlay build script
+├── src/arista_dc_lab_vxlan_base_topology/overlay.py   # phase 1 L2-only VXLAN overlay build+verify
 ├── src/arista_dc_lab_vxlan_base_topology/validate.py  # post-build OSPF and eBGP /31 validation
 ├── src/arista_dc_lab_vxlan_base_topology/breakfix.py  # guided break/fix troubleshooting practice
+├── scripts/build-topology-diagram.js # rebuildable source for topology-phase1.jpg
 ├── scripts/clean-known-hosts.py    # drop stale SSH host keys after a redeploy
+├── tests/test_parsers.py           # parser regression tests pinned to real EOS output
 ├── pyproject.toml                  # uv project, netmiko + pyyaml
 ├── Arista-cEOS-Docker-Import-How-To.md  # how to download, verify, import and tag ceos:latest
 ├── .gitignore
@@ -200,4 +206,4 @@ The script discovers management IPs with `clab inspect` at run time. Hosts are n
 
 ## Status
 
-The base topology deploys from the repository URL. The underlay build script passes dry-run checks for all three modes. A live OSPF apply was verified (`external2` `FULL` to both borders); the OSPF validation script is built and mock-tested, with a full-fabric validation run pending. The eBGP `/31` underlay (`underlay --mode ebgp`) is live-validated end to end: `validate --mode ebgp` passes every check. Validation for eBGP unnumbered is still planned. Overlay phase 1 (single tenant, VLANs 101–103, L2-only VXLAN, static HER flood list, MLAG) is designed in [overlay-options.md](overlay-options.md); its build script is the next step.
+The base topology deploys from the repository URL. The underlay build script passes dry-run checks for all three modes. A live OSPF apply was verified (`external2` `FULL` to both borders); the OSPF validation script is built and mock-tested, with a full-fabric validation run pending. The eBGP `/31` underlay (`underlay --mode ebgp`) is live-validated end to end: `validate --mode ebgp` passes every check. Validation for eBGP unnumbered is still planned. Overlay phase 1 (single tenant, VLANs 101–103, L2-only VXLAN, static HER flood list, MLAG) is designed in [overlay-options.md](overlay-options.md) and built by `overlay.py`: dry-run renders correct per-leaf configs and the 15 parser regression tests pass, but the live apply on the VPS is still pending — run `uv run overlay --yes` there after pulling this commit, then confirm the verify stage reports MLAG Active, all three VNIs per leaf, and the full host ping matrix.

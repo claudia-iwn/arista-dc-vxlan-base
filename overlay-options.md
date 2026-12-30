@@ -1,8 +1,10 @@
 # Overlay Options (`arista-dc-vxlan-base`)
 
-Design only. No overlay build script yet. This document records the decisions the overlay phase will implement on top of any underlay variant ([underlay-options.md](underlay-options.md)). Numbering comes from [`addressing-plan.yml`](addressing-plan.yml) and [addressing-and-numbering-plan.md](addressing-and-numbering-plan.md).
+Design notes for the overlay phases, built on top of any underlay variant ([underlay-options.md](underlay-options.md)). Numbering comes from [`addressing-plan.yml`](addressing-plan.yml) and [addressing-and-numbering-plan.md](addressing-and-numbering-plan.md). Phase 1 now has a build script (`overlay.py`, `uv run overlay`); the later phases remain design-only.
 
 ## Phase 1 (current build): L2-only VXLAN, flood and learn
+
+**Status: built, live validation pending.** `overlay.py` (`uv run overlay`) builds this phase on the eBGP `/31` underlay: VLANs + Vxlan1 + MLAG on the four leaves, host IPs, preflight VTEP reachability check, then per-leaf and cross-device verify (MLAG state, VNI table, host ping matrix with the negative cross-VLAN check). Dry-run and the parser test suite pass; the live apply runs on the VPS.
 
 **Scope (decided).** One tenant (`tenant-a`) and its three VLANs (101–103 → VNI 10101–10103), **L2 only — no routing** (no SVI, no L3VNI, no VRF). Hosts are addressed statically inside `192.168.10x.0/24`. MAC learning is flood-and-learn (data-plane). This is a strict subset of the [recommended design](#recommended-design-vxlanevpn-leaf-as-vtep-and-gateway) below; the EVPN control plane, L3VNI and the second tenant arrive in later phases. Underlay is the eBGP `/31` variant (`underlay --mode ebgp`), built and validated first — the repo rule is not to configure the overlay on an unvalidated underlay.
 
